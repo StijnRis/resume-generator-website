@@ -158,6 +158,28 @@ export function isOngoingExperience(
   return isFutureOrPresentDate(endDate);
 }
 
+/** Years between a date and now (month precision). Year-only dates count as December. */
+export function yearsBeforeNow(
+  dateStr: string | null | undefined,
+  now = new Date(),
+): number {
+  const normalized = normalizeDateString(dateStr);
+  if (!normalized) return 0;
+
+  const nowMonths = now.getFullYear() * 12 + now.getMonth();
+  const yearMonth = normalized.match(/^(\d{4})-(\d{2})/);
+  if (yearMonth) {
+    const thenMonths =
+      parseInt(yearMonth[1], 10) * 12 + parseInt(yearMonth[2], 10) - 1;
+    return Math.max(0, (nowMonths - thenMonths) / 12);
+  }
+
+  const yearOnly = normalized.match(/^(\d{4})/);
+  if (!yearOnly) return 0;
+  const thenMonths = parseInt(yearOnly[1], 10) * 12 + 11;
+  return Math.max(0, (nowMonths - thenMonths) / 12);
+}
+
 function extractYear(normalized: string): number | null {
   const match = normalized.match(/^(\d{4})/);
   if (!match) return null;
@@ -205,6 +227,85 @@ function dateSpanMonths(
   }
 
   return (endYear - startYear) * 12 + (endMonth - startMonth);
+}
+
+/** Length of a role in years (month precision). Null if the start date is missing. */
+export function spanYears(
+  startDate?: string | null,
+  endDate?: string | null,
+): number | null {
+  if (!startDate) return null;
+  const months = dateSpanMonths(startDate, endDate);
+  if (months == null) return null;
+  return Math.max(0, months / 12);
+}
+
+function formatCount(value: number, unit: string): string {
+  const rounded = Number.isInteger(value) ? value : Math.round(value * 10) / 10;
+  const text = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+  const plural = rounded === 1 ? unit : `${unit}s`;
+  return `${text} ${plural}`;
+}
+
+/** Human span used in score explanations: days, months, or years. */
+export function formatSpanLength(
+  startDate?: string | null,
+  endDate?: string | null,
+): string | null {
+  if (!startDate) return null;
+  const months = dateSpanMonths(startDate, endDate);
+  if (months == null) return null;
+  if (months < 1) {
+    const days = Math.max(1, Math.round((months * 365.25) / 12) || 1);
+    return formatCount(days, "day");
+  }
+  if (months < 12) {
+    return formatCount(Math.max(1, Math.round(months)), "month");
+  }
+  return formatCount(months / 12, "year");
+}
+
+function formatSpanFromYears(years: number): string {
+  if (!Number.isFinite(years) || years < 0) return "dates missing";
+  if (years < 1 / 12) {
+    const days = Math.max(1, Math.round(years * 365.25));
+    return formatCount(days, "day");
+  }
+  if (years < 1) {
+    return formatCount(Math.max(1, Math.round(years * 12)), "month");
+  }
+  return formatCount(years, "year");
+}
+
+/** Duration that fed the score: elapsed span, or current role when still active. */
+export function formatDurationUsed(
+  startDate?: string | null,
+  endDate?: string | null,
+): string {
+  const ongoing = isOngoingExperience(endDate);
+  const span = formatSpanLength(startDate, endDate);
+  if (ongoing) return span ? `current role (${span})` : "current role";
+  return span ?? "dates missing";
+}
+
+export function formatMergedDurationUsed(
+  spans: { start?: string | null; end?: string | null }[],
+): string {
+  let years = 0;
+  let any = false;
+  let ongoing = false;
+  for (const span of spans) {
+    if (isOngoingExperience(span.end)) ongoing = true;
+    const value = spanYears(span.start, span.end);
+    if (value == null) continue;
+    any = true;
+    years += value;
+  }
+  const label = any ? formatSpanFromYears(years) : null;
+  if (ongoing) {
+    return label ? `current role (${label} combined)` : "current role";
+  }
+  return label ?? "dates missing";
 }
 
 export function formatDateRange(

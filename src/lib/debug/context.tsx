@@ -14,9 +14,12 @@ import type { DebugLogEntry } from "@/lib/types";
 
 interface StartLogEntry {
   endpoint: string;
-  request: unknown;
   systemPrompt?: string;
   userPrompt?: string;
+  model?: string;
+  temperature?: number;
+  responseMimeType?: string;
+  responseJsonSchema?: unknown;
 }
 
 interface UpdateLogEntry {
@@ -26,6 +29,11 @@ interface UpdateLogEntry {
   event?: string;
   systemPrompt?: string;
   userPrompt?: string;
+  model?: string;
+  temperature?: number;
+  responseMimeType?: string;
+  responseJsonSchema?: unknown;
+  usage?: DebugLogEntry["usage"];
 }
 
 interface DebugContextValue {
@@ -54,13 +62,16 @@ function createLogEntry(
     id: id ?? uuidv4(),
     timestamp: new Date().toISOString(),
     endpoint: entry.endpoint,
-    request: entry.request,
     response: entry.response ?? null,
     error: entry.error,
     status: entry.status ?? "success",
     events: entry.events ?? [],
     systemPrompt: entry.systemPrompt,
     userPrompt: entry.userPrompt,
+    model: entry.model,
+    temperature: entry.temperature,
+    responseMimeType: entry.responseMimeType,
+    responseJsonSchema: entry.responseJsonSchema,
   };
 }
 
@@ -101,6 +112,14 @@ export function DebugProvider({ children }: { children: ReactNode }) {
           status: update.status ?? log.status,
           systemPrompt: update.systemPrompt ?? log.systemPrompt,
           userPrompt: update.userPrompt ?? log.userPrompt,
+          model: update.model ?? log.model,
+          temperature: update.temperature ?? log.temperature,
+          responseMimeType: update.responseMimeType ?? log.responseMimeType,
+          responseJsonSchema:
+            update.responseJsonSchema !== undefined
+              ? update.responseJsonSchema
+              : log.responseJsonSchema,
+          usage: update.usage ?? log.usage,
           events,
         };
       }),
@@ -145,7 +164,6 @@ export async function apiCall<T>(
 ): Promise<T> {
   const logId = debug.startLog({
     endpoint,
-    request: body,
     systemPrompt: options?.systemPrompt,
     userPrompt: options?.userPrompt,
   });
@@ -175,11 +193,13 @@ export async function apiCall<T>(
       debug.updateLog(logId, {
         status: "error",
         error: `Server returned invalid JSON (${response.status})`,
-        response: responseText,
+        response: null,
         event: "Failed to parse response JSON",
       });
       throw new Error(`Server returned invalid JSON (${response.status})`);
     }
+
+    const ai = aiDebugFromHttpBody(data);
 
     if (!response.ok) {
       const errorMessage =
@@ -192,9 +212,10 @@ export async function apiCall<T>(
       handled = true;
       debug.updateLog(logId, {
         status: "error",
-        response: data,
+        response: ai.modelOutput,
         error: errorMessage,
         event: `Request failed: ${errorMessage}`,
+        ...ai.fields,
       });
 
       throw new Error(errorMessage);
@@ -202,18 +223,9 @@ export async function apiCall<T>(
 
     debug.updateLog(logId, {
       status: "success",
-      response: data,
+      response: ai.modelOutput,
       event: "Request completed successfully",
-      systemPrompt:
-        typeof (data as { debug?: { systemPrompt?: string } }).debug
-          ?.systemPrompt === "string"
-          ? (data as { debug: { systemPrompt: string } }).debug.systemPrompt
-          : undefined,
-      userPrompt:
-        typeof (data as { debug?: { userPrompt?: string } }).debug
-          ?.userPrompt === "string"
-          ? (data as { debug: { userPrompt: string } }).debug.userPrompt
-          : undefined,
+      ...ai.fields,
     });
 
     return data as T;
@@ -230,5 +242,57 @@ export async function apiCall<T>(
     }
 
     throw error;
+  }
+}
+
+/** Copy only the model round-trip out of an HTTP body. Never the app payload. */
+function aiDebugFromHttpBody(data: Record<string, unknown>): {
+  modelOutput: unknown | null;
+  fields: UpdateLogEntry;
+} {
+  const debug = data.debug;
+  if (!debug || typeof debug !== "object" || Array.isArray(debug)) {
+    return { modelOutput: parseRawModelText(data.raw), fields: {} };
+  }
+
+  const record = debug as Record<string, unknown>;
+  const fields: UpdateLogEntry = {
+    systemPrompt:
+      typeof record.systemPrompt === "string" ? record.systemPrompt : undefined,
+    userPrompt:
+      typeof record.userPrompt === "string" ? record.userPrompt : undefined,
+    model: typeof record.model === "string" ? record.model : undefined,
+    temperature:
+      typeof record.temperature === "number" ? record.temperature : undefined,
+    responseMimeType:
+      typeof record.responseMimeType === "string"
+        ? record.responseMimeType
+        : undefined,
+    responseJsonSchema:
+      record.responseJsonSchema !== undefined
+        ? record.responseJsonSchema
+        : undefined,
+    usage:
+      record.usage && typeof record.usage === "object"
+        ? (record.usage as DebugLogEntry["usage"])
+        : undefined,
+  };
+
+  const modelOutput =
+    record.output !== undefined
+      ? record.output
+      : typeof record.content === "string"
+        ? parseRawModelText(record.content)
+        : parseRawModelText(data.raw);
+
+  return { modelOutput, fields };
+}
+
+function parseRawModelText(value: unknown): unknown | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  try {
+    return JSON.parse(value) as unknown;
+  } catch {
+    return value;
   }
 }

@@ -10,16 +10,16 @@
         "type": "object",
         "properties": {
           "id": { "type": "string" },
-          "summary": { "type": "string" },
           "bullets": {
             "type": "array",
+            "minItems": 5,
+            "maxItems": 5,
             "items": {
               "type": "object",
               "properties": {
-                "id": { "type": "string" },
                 "text": { "type": "string" }
               },
-              "required": ["id", "text"],
+              "required": ["text"],
               "additionalProperties": false
             }
           },
@@ -27,34 +27,11 @@
           "organization": { "type": "string" },
           "location": { "type": "string" }
         },
-        "required": ["id", "summary", "bullets"],
+        "required": ["id", "title", "bullets"],
         "additionalProperties": false
       }
-    },
-    "attributes": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "properties": {
-          "id": { "type": "string" },
-          "title": { "type": "string" }
-        },
-        "required": ["id", "title"],
-        "additionalProperties": false
-      }
-    },
-    "ui_labels": {
-      "type": "object",
-      "properties": {
-        "at": { "type": "string" },
-        "present": { "type": "string" },
-        "starting": { "type": "string" },
-        "expected": { "type": "string" }
-      },
-      "required": ["at", "present", "starting", "expected"],
-      "additionalProperties": false
     }
   },
-  "required": ["summary", "experiences", "attributes", "ui_labels"],
+  "required": ["summary", "experiences"],
   "additionalProperties": false
 }

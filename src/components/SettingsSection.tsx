@@ -18,13 +18,14 @@ import { formatContactValueIfPhone } from "@/lib/formatting/phone";
 import {
   CV_LANGUAGES,
   detectLanguageFromText,
-  languageLabel,
+  isKnownLanguage,
 } from "@/lib/language";
 import type {
   Biography,
   BiographyKeyMapping,
   GenerationSettings,
 } from "@/lib/types";
+import { SCORE_COMBINE_OPTIONS, recencyHalfLifeFromBiography } from "@/lib/analysis/dual-score";
 import type { ValidationErrorItem } from "@/lib/validation-errors";
 
 interface SettingsSectionProps {
@@ -71,6 +72,9 @@ export function SettingsSection({
           onChange({
             ...settings,
             contacts: contactsFromBiography(prepared.biography),
+            recencyHalfLifeYears: recencyHalfLifeFromBiography(
+              prepared.biography,
+            ),
           });
           setBiographyOpen(false);
 
@@ -114,6 +118,9 @@ export function SettingsSection({
         onChange({
           ...settings,
           contacts: contactsFromBiography(reprepared.biography),
+          recencyHalfLifeYears: recencyHalfLifeFromBiography(
+            reprepared.biography,
+          ),
         });
         setBiographyOpen(false);
       } catch (err) {
@@ -176,7 +183,9 @@ export function SettingsSection({
             <select
               id="cv-language"
               className="w-full max-w-xs rounded-lg border border-zinc-300 px-3 py-2 text-sm focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none bg-white"
-              value={settings.language}
+              value={
+                isKnownLanguage(settings.language) ? settings.language : "eng"
+              }
               onChange={(e) =>
                 onChange({ ...settings, language: e.target.value })
               }
@@ -186,11 +195,6 @@ export function SettingsSection({
                   {entry.label}
                 </option>
               ))}
-              {!CV_LANGUAGES.some((entry) => entry.code === settings.language) && (
-                <option value={settings.language}>
-                  {languageLabel(settings.language)}
-                </option>
-              )}
             </select>
             <button
               type="button"
@@ -405,19 +409,73 @@ export function SettingsSection({
             id="page-count"
             type="number"
             min={1}
-            max={5}
             value={settings.pageCount}
             onChange={(e) =>
               onChange({
                 ...settings,
-                pageCount: Math.min(
-                  5,
-                  Math.max(1, parseInt(e.target.value, 10) || 1),
+                pageCount: Math.max(1, parseInt(e.target.value, 10) || 1),
+              })
+            }
+            className="w-24 rounded-lg border border-zinc-300 px-3 py-2 text-sm focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none"
+          />
+        </div>
+
+        <div>
+          <label
+            htmlFor="score-combine"
+            className="block text-sm font-medium text-zinc-700 mb-1"
+          >
+            Importance formula
+          </label>
+          <select
+            id="score-combine"
+            className="w-full max-w-xl rounded-lg border border-zinc-300 px-3 py-2 text-sm focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none bg-white"
+            value={settings.scoreCombine}
+            onChange={(e) =>
+              onChange({
+                ...settings,
+                scoreCombine: e.target.value as GenerationSettings["scoreCombine"],
+              })
+            }
+          >
+            {SCORE_COMBINE_OPTIONS.map((option) => (
+              <option key={option.id} value={option.id}>
+                {option.formula}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label
+            htmlFor="recency-half-life"
+            className="block text-sm font-medium text-zinc-700 mb-1"
+          >
+            Recency half-life (years)
+          </label>
+          <input
+            id="recency-half-life"
+            type="number"
+            min={0.5}
+            max={50}
+            step={0.1}
+            value={settings.recencyHalfLifeYears}
+            onChange={(e) =>
+              onChange({
+                ...settings,
+                recencyHalfLifeYears: Math.max(
+                  0.5,
+                  parseFloat(e.target.value) || 0.5,
                 ),
               })
             }
             className="w-24 rounded-lg border border-zinc-300 px-3 py-2 text-sm focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none"
           />
+          <p className="mt-1 text-xs text-zinc-500">
+            Recency is 10/10 for current roles and 5/10 at this age. Seeded
+            from the CV as half the span from the earliest start date, clamped
+            to 2–10 years.
+          </p>
         </div>
       </div>
     </section>

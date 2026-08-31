@@ -1,26 +1,21 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { JsonView, darkStyles } from "react-json-view-lite";
+import "react-json-view-lite/dist/index.css";
 
 import { useDebug } from "@/lib/debug/context";
 
-/** Strip fields already shown elsewhere; prefer raw LLM analysis when present. */
-function sanitizeDebugResponse(response: unknown): unknown {
-  if (response == null || typeof response !== "object" || Array.isArray(response)) {
-    return response;
+function parseJsonIfPossible(value: unknown): unknown | null {
+  if (value != null && typeof value === "object") return value;
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return null;
+  try {
+    return JSON.parse(trimmed) as unknown;
+  } catch {
+    return null;
   }
-
-  const record = { ...(response as Record<string, unknown>) };
-  const llmAnalysis = record.llmAnalysis;
-  delete record.model;
-  delete record.debug;
-  delete record.llmAnalysis;
-
-  if (llmAnalysis != null) {
-    return { analysis: llmAnalysis };
-  }
-
-  return record;
 }
 
 function formatPayloadSize(value: unknown): string {
@@ -36,6 +31,32 @@ function formatPayloadSize(value: unknown): string {
     return `${chars.toLocaleString()} chars · ${bytes} B`;
   }
   return `${chars.toLocaleString()} chars · ${(bytes / 1024).toFixed(1)} KB`;
+}
+
+function JsonPreview({ value }: { value: unknown }) {
+  const parsed = parseJsonIfPossible(value);
+  if (parsed == null) {
+    return (
+      <pre className="overflow-x-auto rounded bg-zinc-950 p-2 text-zinc-300 max-h-[50vh] whitespace-pre-wrap">
+        {value == null
+          ? "null"
+          : typeof value === "string"
+            ? value
+            : JSON.stringify(value, null, 2)}
+      </pre>
+    );
+  }
+
+  return (
+    <div className="overflow-auto rounded bg-zinc-950 p-2 max-h-[50vh] text-[11px] json-debug-tree">
+      <JsonView
+        data={parsed as Object}
+        shouldExpandNode={(level) => level < 1}
+        clickToExpandNode
+        style={darkStyles}
+      />
+    </div>
+  );
 }
 
 function statusLabel(status: string, error?: string) {
@@ -118,7 +139,7 @@ export function DebugPanel() {
         {open && (
           <div
             ref={panelRef}
-            className="w-[min(90vw,520px)] max-h-[60vh] overflow-hidden rounded-lg border border-zinc-700 bg-zinc-900 shadow-2xl"
+            className="w-[min(96vw,920px)] max-h-[85vh] overflow-hidden rounded-lg border border-zinc-700 bg-zinc-900 shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-zinc-700 px-4 py-2">
               <span className="text-sm font-medium text-zinc-200">
@@ -135,7 +156,7 @@ export function DebugPanel() {
             </div>
             <div
               ref={scrollRef}
-              className="overflow-y-auto max-h-[calc(60vh-40px)] p-2 space-y-2"
+              className="overflow-y-auto max-h-[calc(85vh-40px)] p-2 space-y-2"
             >
               {logs.length === 0 && (
                 <p className="text-xs text-zinc-500 p-2">No requests yet.</p>
@@ -196,6 +217,65 @@ export function DebugPanel() {
                         {log.error && (
                           <p className="text-red-400">{log.error}</p>
                         )}
+                        {(log.model ||
+                          log.temperature != null ||
+                          log.responseMimeType ||
+                          log.usage) && (
+                          <div className="rounded bg-zinc-950 px-2 py-1.5 text-zinc-300 space-y-0.5">
+                            {log.model && (
+                              <p>
+                                <span className="text-zinc-500">Model </span>
+                                {log.model}
+                              </p>
+                            )}
+                            {log.temperature != null && (
+                              <p>
+                                <span className="text-zinc-500">
+                                  Temperature{" "}
+                                </span>
+                                {log.temperature}
+                              </p>
+                            )}
+                            {log.responseMimeType && (
+                              <p>
+                                <span className="text-zinc-500">
+                                  Response MIME{" "}
+                                </span>
+                                {log.responseMimeType}
+                              </p>
+                            )}
+                            {log.usage && (
+                              <p>
+                                <span className="text-zinc-500">Tokens </span>
+                                {log.usage.prompt_tokens} in /{" "}
+                                {log.usage.completion_tokens} out
+                                {log.usage.total_tokens
+                                  ? ` (${log.usage.total_tokens} total)`
+                                  : ""}
+                              </p>
+                            )}
+                          </div>
+                        )}
+                        {log.responseJsonSchema != null && (
+                          <div>
+                            <div className="flex items-center justify-between gap-2 mb-1">
+                              <p className="text-zinc-400">
+                                Output schema{" "}
+                                <span className="text-zinc-500">
+                                  ({formatPayloadSize(log.responseJsonSchema)})
+                                </span>
+                              </p>
+                              <CopyAllButton
+                                text={JSON.stringify(
+                                  log.responseJsonSchema,
+                                  null,
+                                  2,
+                                )}
+                              />
+                            </div>
+                            <JsonPreview value={log.responseJsonSchema} />
+                          </div>
+                        )}
                         {log.systemPrompt && (
                           <div>
                             <div className="flex items-center justify-between gap-2 mb-1">
@@ -207,7 +287,7 @@ export function DebugPanel() {
                               </p>
                               <CopyAllButton text={log.systemPrompt} />
                             </div>
-                            <pre className="overflow-x-auto rounded bg-zinc-950 p-2 text-zinc-300 max-h-40 whitespace-pre-wrap">
+                            <pre className="overflow-x-auto rounded bg-zinc-950 p-2 text-zinc-300 max-h-56 whitespace-pre-wrap">
                               {log.systemPrompt}
                             </pre>
                           </div>
@@ -223,48 +303,42 @@ export function DebugPanel() {
                               </p>
                               <CopyAllButton text={log.userPrompt} />
                             </div>
-                            <pre className="overflow-x-auto rounded bg-zinc-950 p-2 text-zinc-300 max-h-48 whitespace-pre-wrap">
-                              {log.userPrompt}
-                            </pre>
+                            <JsonPreview value={log.userPrompt} />
                           </div>
                         )}
                         <div>
                           <div className="flex items-center justify-between gap-2 mb-1">
                             <p className="text-zinc-400">
-                              Response{" "}
+                              Model output{" "}
                               <span className="text-zinc-500">
                                 (
                                 {log.response != null
-                                  ? formatPayloadSize(
-                                      sanitizeDebugResponse(log.response),
-                                    )
+                                  ? formatPayloadSize(log.response)
                                   : isPending
                                     ? "…"
-                                    : "0 B"}
+                                    : "none"}
                                 )
                               </span>
                             </p>
                             {log.response != null && (
                               <CopyAllButton
-                                text={JSON.stringify(
-                                  sanitizeDebugResponse(log.response),
-                                  null,
-                                  2,
-                                )}
+                                text={
+                                  typeof log.response === "string"
+                                    ? log.response
+                                    : JSON.stringify(log.response, null, 2)
+                                }
                               />
                             )}
                           </div>
-                          <pre className="overflow-x-auto rounded bg-zinc-950 p-2 text-zinc-300 max-h-48">
-                            {log.response != null
-                              ? JSON.stringify(
-                                  sanitizeDebugResponse(log.response),
-                                  null,
-                                  2,
-                                )
-                              : isPending
-                                ? "Waiting..."
-                                : "null"}
-                          </pre>
+                          <JsonPreview
+                            value={
+                              log.response != null
+                                ? log.response
+                                : isPending
+                                  ? "Waiting..."
+                                  : "No model output for this call."
+                            }
+                          />
                         </div>
                       </div>
                     )}

@@ -8,7 +8,7 @@
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: system-ui, -apple-system, sans-serif;
+  font-family: Calibri, Carlito, "Liberation Sans", "Segoe UI", sans-serif;
 }
 
 @media print {
@@ -17,6 +17,13 @@ body {
     margin: 0 !important;
     padding: 25.4mm !important;
     width: 100% !important;
+  }
+
+  .cv-document,
+  .cv-page,
+  .cv-template {
+    font-variant-ligatures: none;
+    font-feature-settings: "liga" 0, "clig" 0, "dlig" 0, "hlig" 0, "calt" 0;
   }
 
   .cv-entry {
@@ -28,6 +35,13 @@ body {
     break-inside: auto;
     page-break-inside: auto;
   }
+}
+
+.cv-document,
+.cv-page,
+.cv-template {
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "clig" 0, "dlig" 0, "hlig" 0, "calt" 0;
 }
 
 .cv-entry {

@@ -59,13 +59,17 @@ export function languageLabel(code: string): string {
   return found?.label ?? code;
 }
 
+const FRANC_ONLY = Object.keys(FRANC_TO_CODE);
+
 export function detectLanguageFromText(text: string): string {
   const trimmed = text.trim();
   if (trimmed.length < 20) return "eng";
 
-  const detected = franc(trimmed, { minLength: 20 });
+  // Restrict franc to languages we actually offer. Unrestricted detection
+  // often returns Central Kurdish (ckb) for short Western-script text.
+  const detected = franc(trimmed, { minLength: 20, only: FRANC_ONLY });
   if (!detected || detected === "und") return "eng";
-  return FRANC_TO_CODE[detected] ?? detected;
+  return FRANC_TO_CODE[detected] ?? "eng";
 }
 
 export function isKnownLanguage(code: string): boolean {

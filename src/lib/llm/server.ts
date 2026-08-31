@@ -10,6 +10,7 @@ export interface LlmRequest {
   temperature?: number;
   responseFormat?: "json_object";
   responseJsonSchema?: Record<string, unknown>;
+  maxOutputTokens?: number;
 }
 
 export interface LlmResponse {
@@ -19,6 +20,61 @@ export interface LlmResponse {
     prompt_tokens: number;
     completion_tokens: number;
     total_tokens: number;
+  };
+}
+
+/**
+ * The only payload the AI debug panel is allowed to show.
+ * Prompt in, model text out — never server-built analysis or other HTTP fields.
+ */
+export interface LlmDebugInfo {
+  model: string;
+  temperature: number;
+  responseMimeType?: string;
+  responseJsonSchema?: Record<string, unknown> | null;
+  systemPrompt: string;
+  userPrompt: string;
+  usage?: LlmResponse["usage"];
+  /** Raw model text. */
+  content?: string;
+  /** Parsed JSON from the model, when the reply is JSON. */
+  output?: unknown;
+}
+
+export function llmDebugPayload(
+  request: LlmRequest,
+  response?: Pick<LlmResponse, "model" | "usage" | "content">,
+): LlmDebugInfo {
+  const systemPrompt =
+    request.messages.find((message) => message.role === "system")?.content ??
+    "";
+  const userPrompt = request.messages
+    .filter((message) => message.role !== "system")
+    .map((message) => message.content)
+    .join("\n\n");
+  const usesJson =
+    request.responseFormat === "json_object" ||
+    Boolean(request.responseJsonSchema);
+
+  let output: unknown;
+  if (response?.content) {
+    try {
+      output = extractJsonFromResponse(response.content);
+    } catch {
+      output = undefined;
+    }
+  }
+
+  return {
+    model: response?.model ?? getModel(),
+    temperature: request.temperature ?? 0.2,
+    responseMimeType: usesJson ? "application/json" : undefined,
+    responseJsonSchema: request.responseJsonSchema ?? null,
+    systemPrompt,
+    userPrompt,
+    usage: response?.usage,
+    content: response?.content,
+    output,
   };
 }
 
@@ -54,6 +110,7 @@ export async function callLlm(request: LlmRequest): Promise<LlmResponse> {
       config: {
         systemInstruction: systemMessage?.content,
         temperature: request.temperature ?? 0.2,
+        maxOutputTokens: request.maxOutputTokens ?? 16384,
         ...(useJson ? { responseMimeType: "application/json" } : {}),
         ...(request.responseJsonSchema
           ? { responseJsonSchema: request.responseJsonSchema }

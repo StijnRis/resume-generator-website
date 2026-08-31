@@ -1,6 +1,7 @@
 import {
   buildAttributeUnits,
   getAttributeUnitImportance,
+  getMergedAttributeDisplayName,
 } from "@/lib/analysis/attribute-merges";
 import {
   buildExperienceUnits,
@@ -17,7 +18,6 @@ import { formatLocationObject, formatLocationString } from "@/lib/formatting/loc
 import {
   applyMapToUiLabels,
   DEFAULT_UI_LABELS,
-  englishUiLabelStrings,
   mergeUiLabels,
 } from "@/lib/formatting/ui-labels";
 import type {
@@ -65,12 +65,21 @@ export function collectCopiedCvStrings(
     (unit) => getAttributeUnitImportance(unit) > 0,
   );
   for (const unit of attributeUnits) {
-    const items = unit.type === "single" ? [unit.item] : unit.items;
-    for (const item of items) {
-      const source = getAttributeItemById(biography, item.category, item.id);
-      for (const label of getAttributeRowItems(source, item.category)) {
-        addString(values, label);
-      }
+    if (unit.type === "merged") {
+      addString(
+        values,
+        unit.group.title?.trim() ||
+          getMergedAttributeDisplayName(biography, unit.group.member_ids),
+      );
+      continue;
+    }
+    const source = getAttributeItemById(
+      biography,
+      unit.item.category,
+      unit.item.id,
+    );
+    for (const label of getAttributeRowItems(source, unit.item.category)) {
+      addString(values, label);
     }
   }
 
@@ -100,7 +109,7 @@ export function uiLabelTranslationMappings(
   return out;
 }
 
-/** All CV strings that should move with a language change (generated + copied + UI). */
+/** All CV strings that should move with a language change (generated + copied). UI chrome is translated separately. */
 export function collectTranslatableCvStrings(
   biography: Biography,
   analysis: HighLevelAnalysis,
@@ -109,14 +118,6 @@ export function collectTranslatableCvStrings(
   const values = new Set<string>(
     collectCopiedCvStrings(biography, analysis, texts),
   );
-
-  for (const label of englishUiLabelStrings()) addString(values, label);
-  const labels = mergeUiLabels(texts.uiLabels);
-  addString(values, labels.at);
-  addString(values, labels.attributesHeading);
-  addString(values, labels.present);
-  addString(values, labels.starting);
-  addString(values, labels.expected);
 
   for (const def of [
     ...(analysis.experience_categories ?? []),
@@ -131,7 +132,6 @@ export function collectTranslatableCvStrings(
     addString(values, entry.organization);
     addString(values, entry.location);
     addString(values, entry.dateRange);
-    addString(values, entry.summary);
     for (const bullet of Object.values(entry.bullets ?? {})) {
       addString(values, bullet);
     }
@@ -171,7 +171,6 @@ export function applyTranslationMappings(
       organization: t(entry.organization),
       location: t(entry.location),
       dateRange: t(entry.dateRange),
-      summary: t(entry.summary) ?? "",
       bullets,
     };
   }

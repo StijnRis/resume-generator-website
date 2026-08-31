@@ -26,7 +26,7 @@ function collectStringArray(
   return uniqueStrings(values);
 }
 
-/** Combine member biography records into one payload for the generate-CV LLM. */
+/** Combine member biography records into one payload for text generation. */
 export function mergeExperienceDataForLlm(
   records: Record<string, unknown>[],
 ): Record<string, unknown> {

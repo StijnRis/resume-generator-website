@@ -4,10 +4,16 @@ import type { CSSProperties, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import {
+  CV_BODY_FONT_SIZE_PT,
+  CV_CATEGORY_FONT_SIZE_PT,
+  CV_DISABLE_LIGATURES_STYLE,
+  CV_FONT_FAMILY,
+  CV_LINE_HEIGHT,
   CV_PAGE_CONTENT_HEIGHT_MM,
   CV_PAGE_HEIGHT_MM,
   CV_PAGE_PADDING_MM,
   CV_PAGE_WIDTH_MM,
+  CV_SMALL_FONT_SIZE_PT,
   CATEGORY_LABELS_FOR_CV,
 } from "@/lib/cv/page-geometry";
 import { orderExperiencesForDisplay } from "@/lib/cv/display-order";
@@ -171,9 +177,11 @@ function createMeasureSession(isPlaceholder: boolean): MeasureSession {
   container.style.width = `${CV_PAGE_WIDTH_MM - CV_PAGE_PADDING_MM * 2}mm`;
   container.style.visibility = "hidden";
   container.style.pointerEvents = "none";
-  container.style.fontFamily = "'Georgia', 'Times New Roman', serif";
-  container.style.fontSize = "10.5pt";
-  container.style.lineHeight = "1.4";
+  container.style.fontFamily = CV_FONT_FAMILY;
+  container.style.fontSize = `${CV_BODY_FONT_SIZE_PT}pt`;
+  container.style.lineHeight = String(CV_LINE_HEIGHT);
+  container.style.fontVariantLigatures = CV_DISABLE_LIGATURES_STYLE.fontVariantLigatures;
+  container.style.fontFeatureSettings = CV_DISABLE_LIGATURES_STYLE.fontFeatureSettings;
   container.style.color = C.text;
   document.body.appendChild(container);
 
@@ -276,6 +284,65 @@ function packBlocksIntoPages(
   }
 
   return pages.filter((page) => page.blocks.length > 0);
+}
+
+function repairSingletonTitleOnlyCategories(
+  draft: RenderedCv,
+  experiences: CvExperienceEntry[],
+  attributeSections: RenderedCv["attributeSections"],
+  summary: string,
+  fits: (
+    nextExperiences: CvExperienceEntry[],
+    nextAttributes: RenderedCv["attributeSections"],
+    nextSummary: string,
+  ) => boolean,
+): CvExperienceEntry[] {
+  const byCategory = new Map<string, CvExperienceEntry[]>();
+  for (const entry of experiences) {
+    const list = byCategory.get(entry.category) ?? [];
+    list.push(entry);
+    byCategory.set(entry.category, list);
+  }
+
+  let next = experiences;
+  for (const entries of byCategory.values()) {
+    if (entries.length !== 1) continue;
+    if (entries[0].bulletPoints.length > 0) continue;
+
+    const source = draft.experiences.find((entry) => entry.id === entries[0].id);
+    if (!source) {
+      next = next.filter((entry) => entry.id !== entries[0].id);
+      continue;
+    }
+
+    const topBullet = [...source.bulletPoints]
+      .filter((bullet) => bullet.importance > 0)
+      .sort((a, b) => b.importance - a.importance)[0];
+
+    if (!topBullet) {
+      next = next.filter((entry) => entry.id !== entries[0].id);
+      continue;
+    }
+
+    const withBullet = next.map((entry) =>
+      entry.id === source.id
+        ? {
+            ...source,
+            bulletPoints: [topBullet],
+            requestedBulletCount:
+              source.requestedBulletCount ?? source.bulletPoints.length,
+          }
+        : entry,
+    );
+
+    if (fits(withBullet, attributeSections, summary)) {
+      next = withBullet;
+    } else {
+      next = next.filter((entry) => entry.id !== source.id);
+    }
+  }
+
+  return next;
 }
 
 /**
@@ -402,32 +469,33 @@ export function fitCvByMeasurement(
     let experiences: CvExperienceEntry[] = [];
     let attributeSections: RenderedCv["attributeSections"] = [];
 
-    for (const piece of pieces) {
+    const tryAddPiece = (piece: FillPiece): boolean => {
       let nextSummary = summary;
       let nextExperiences = experiences;
       let nextAttributes = attributeSections;
 
       if (piece.type === "summary") {
+        if (summary) return false;
         nextSummary = summaryText;
       } else if (piece.type === "experience") {
-        if (experiences.some((entry) => entry.id === piece.id)) continue;
+        if (experiences.some((entry) => entry.id === piece.id)) return false;
         const source = draft.experiences.find((entry) => entry.id === piece.id);
-        if (!source) continue;
+        if (!source) return false;
         nextExperiences = upsertExperience(experiences, source, []);
       } else if (piece.type === "bullet") {
         const source = draft.experiences.find(
           (entry) => entry.id === piece.experienceId,
         );
-        if (!source) continue;
+        if (!source) return false;
         const bullet = source.bulletPoints.find(
           (entry) => entry.id === piece.bulletId,
         );
-        if (!bullet) continue;
+        if (!bullet) return false;
         const current = experiences.find(
           (entry) => entry.id === piece.experienceId,
         );
         if (current?.bulletPoints.some((entry) => entry.id === bullet.id)) {
-          continue;
+          return false;
         }
         nextExperiences = upsertExperience(experiences, source, [
           ...(current?.bulletPoints ?? []),
@@ -435,20 +503,60 @@ export function fitCvByMeasurement(
         ]);
       } else {
         if (attributeSections.some((section) => section.id === piece.id)) {
-          continue;
+          return false;
         }
         const section = packedAttributes.find(
           (entry) => entry.id === piece.id,
         );
-        if (!section) continue;
-        nextAttributes = [...attributeSections, section];
+        if (!section) return false;
+
+        if (attributeSections.length === 0) {
+          const second = [...packedAttributes]
+            .filter((entry) => entry.id !== section.id)
+            .sort(
+              (a, b) => (b.relevanceScore ?? 0) - (a.relevanceScore ?? 0),
+            )[0];
+          // Prefer two attribute rows together, but still place one if the
+          // pair no longer fits — leftover rows are tried later in order.
+          if (second) {
+            const paired = [section, second];
+            if (fits(nextExperiences, paired, nextSummary)) {
+              summary = nextSummary;
+              experiences = nextExperiences;
+              attributeSections = paired;
+              return true;
+            }
+          }
+          nextAttributes = [section];
+        } else {
+          nextAttributes = [...attributeSections, section];
+        }
       }
 
-      if (fits(nextExperiences, nextAttributes, nextSummary)) {
-        summary = nextSummary;
-        experiences = nextExperiences;
-        attributeSections = nextAttributes;
-      }
+      if (!fits(nextExperiences, nextAttributes, nextSummary)) return false;
+      summary = nextSummary;
+      experiences = nextExperiences;
+      attributeSections = nextAttributes;
+      return true;
+    };
+
+    // Highest importance first. If a piece overflows, skip it and keep going —
+    // a later, smaller piece may still fit.
+    for (const piece of pieces) {
+      tryAddPiece(piece);
+    }
+
+    experiences = repairSingletonTitleOnlyCategories(
+      draft,
+      experiences,
+      attributeSections,
+      summary,
+      fits,
+    );
+
+    // Repair may drop a title-only section and free space; fill again.
+    for (const piece of pieces) {
+      tryAddPiece(piece);
     }
 
     return {
@@ -478,7 +586,8 @@ function packAttributeItemsToOneLine(
     session.container.innerHTML = renderToStaticMarkup(
       <p
         style={{
-          fontSize: "10pt",
+          fontFamily: CV_FONT_FAMILY,
+          fontSize: `${CV_BODY_FONT_SIZE_PT}pt`,
           margin: 0,
           whiteSpace: "nowrap",
           width: "max-content",
@@ -493,7 +602,7 @@ function packAttributeItemsToOneLine(
       accepted.length > 0 &&
       session.container.scrollWidth > session.container.clientWidth + 1;
 
-    if (overflows) break;
+    if (overflows) continue;
     accepted = trial;
   }
 
@@ -548,6 +657,7 @@ export function renderBlock(
     case "category":
       return (
         <CvSectionHeading
+          size="category"
           onClick={
             onItemClick
               ? () => onItemClick(`category:${block.categoryKey}`)
@@ -565,13 +675,16 @@ export function renderBlock(
           isPlaceholder={isPlaceholder}
           atLabel={cv.uiLabels?.at ?? "at"}
           onClick={
-            onItemClick ? () => onItemClick(block.entry.id) : undefined
+            onItemClick
+              ? () => onItemClick(block.entry.id.split("::")[0] ?? block.entry.id)
+              : undefined
           }
         />
       );
     case "attributes-heading":
       return (
         <CvSectionHeading
+          size="category"
           onClick={onItemClick ? () => onItemClick("attributes") : undefined}
           dataCvId="attributes"
         >
@@ -582,7 +695,7 @@ export function renderBlock(
       return (
         <p
           style={{
-            fontSize: "10pt",
+            fontSize: `${CV_BODY_FONT_SIZE_PT}pt`,
             margin: "0 0 4px",
             whiteSpace: "nowrap",
             overflow: "hidden",
@@ -696,7 +809,7 @@ function CvHeader({
             flexWrap: "nowrap",
             justifyContent: "space-between",
             alignItems: "baseline",
-            fontSize: "9pt",
+            fontSize: `${CV_SMALL_FONT_SIZE_PT}pt`,
             color: C.muted,
             marginTop: "2px",
             overflow: "hidden",
@@ -743,13 +856,13 @@ function CvSummary({
       style={{
         marginBottom: "12px",
         // Reserve ~3 lines of body text for the professional summary.
-        minHeight: "calc(3 * 10pt * 1.4)",
+        minHeight: `calc(3 * ${CV_BODY_FONT_SIZE_PT}pt * ${CV_LINE_HEIGHT})`,
         cursor: onClick ? "pointer" : undefined,
       }}
     >
       <p
         style={{
-          fontSize: "10pt",
+          fontSize: `${CV_BODY_FONT_SIZE_PT}pt`,
           margin: 0,
           color: placeholder ? C.placeholder : C.text,
           fontStyle: placeholder ? "italic" : "normal",
@@ -765,10 +878,12 @@ function CvSectionHeading({
   children,
   onClick,
   dataCvId,
+  size = "small",
 }: {
   children: ReactNode;
   onClick?: () => void;
   dataCvId?: string;
+  size?: "small" | "category";
 }) {
   return (
     <h2
@@ -788,6 +903,10 @@ function CvSectionHeading({
       }
       style={{
         ...sectionHeadingStyle,
+        fontSize:
+          size === "category"
+            ? `${CV_CATEGORY_FONT_SIZE_PT}pt`
+            : `${CV_SMALL_FONT_SIZE_PT}pt`,
         cursor: onClick ? "pointer" : undefined,
       }}
     >
@@ -812,7 +931,7 @@ function CvExperienceBlock({
   return (
     <div
       className="cv-entry"
-      data-cv-id={entry.id}
+      data-cv-id={entry.id.split("::")[0] ?? entry.id}
       style={{
         marginBottom: "12px",
         cursor: onClick ? "pointer" : undefined,
@@ -839,7 +958,7 @@ function CvExperienceBlock({
           gap: "8px",
         }}
       >
-        <h3 style={{ fontSize: "10pt", margin: 0, fontWeight: 400 }}>
+        <h3 style={{ fontSize: `${CV_BODY_FONT_SIZE_PT}pt`, margin: 0, fontWeight: 400 }}>
           <span style={{ fontWeight: 700 }}>{titleText}</span>
           {entry.subtitle ? (
             <>
@@ -853,7 +972,7 @@ function CvExperienceBlock({
         </h3>
         <span
           style={{
-            fontSize: "9pt",
+            fontSize: `${CV_SMALL_FONT_SIZE_PT}pt`,
             color: C.muted,
             whiteSpace: "nowrap",
             flexShrink: 0,
@@ -875,7 +994,7 @@ function CvExperienceBlock({
             <li
               key={bullet.id}
               style={{
-                fontSize: "10pt",
+                fontSize: `${CV_BODY_FONT_SIZE_PT}pt`,
                 marginBottom: "2px",
                 color:
                   isPlaceholder && bullet.text.startsWith("[")
@@ -897,7 +1016,6 @@ function CvExperienceBlock({
 }
 
 const sectionHeadingStyle: CSSProperties = {
-  fontSize: "9pt",
   fontWeight: 700,
   textTransform: "uppercase",
   letterSpacing: "0.12em",
@@ -907,6 +1025,10 @@ const sectionHeadingStyle: CSSProperties = {
 };
 
 export {
+  CV_BODY_FONT_SIZE_PT,
+  CV_DISABLE_LIGATURES_STYLE,
+  CV_FONT_FAMILY,
+  CV_LINE_HEIGHT,
   CV_PAGE_HEIGHT_MM,
   CV_PAGE_PADDING_MM,
   CV_PAGE_WIDTH_MM,

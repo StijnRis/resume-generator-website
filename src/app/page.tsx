@@ -1,63 +1,56 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 
 import { AnalysisSection } from "@/components/AnalysisSection";
 import { CvPreviewSection } from "@/components/CvPreviewSection";
 import { SettingsSection } from "@/components/SettingsSection";
 import { applyAnonymousMode } from "@/lib/biography/anonymous";
-import { ensureSkillsFromDocument } from "@/lib/biography/harvest-skills";
+import { collectBiographyAttributes } from "@/lib/biography/harvest-skills";
 import { injectBiographyIds } from "@/lib/biography/inject-ids";
 import {
   buildAnalyzeUserPayload,
-  summarizeBiographyForDebug,
+  buildAttributeMergeUserPayload,
+  buildExperienceMergeUserPayload,
 } from "@/lib/biography/llm-payload";
-import { completeAnalysis } from "@/lib/analysis/complete-analysis";
-import { applyEducationPriority } from "@/lib/analysis/education-priority";
-import { applyInterestPriority } from "@/lib/analysis/interest-priority";
 import {
-  buildExperienceUnits,
-  getUnitBullets,
-  getUnitCvId,
-  isUnitIncluded,
-} from "@/lib/analysis/merges";
-import { expandAnalysisForPageBudget } from "@/lib/analysis/page-budget";
+  applyScoreResponse,
+  recomputeAnalysisRecency,
+  rescaleAnalysisImportance,
+} from "@/lib/analysis/apply-scores";
 import {
-  normalizeAnalysis,
-  rankBulletsForFit,
-} from "@/lib/analysis/experience-score";
+  RECENCY_HALF_LIFE_YEARS,
+  recencyHalfLifeFromBiography,
+} from "@/lib/analysis/dual-score";
+import { finalizeScoredAnalysis, orderAttributesByImportance } from "@/lib/analysis/complete-analysis";
+import { buildScoreUserPayload } from "@/lib/analysis/generated-texts";
 import { applyContactSettings, emptyContactDetails } from "@/lib/formatting/header-contacts";
 import {
   applyTranslationMappings,
   collectTranslatableCvStrings,
-  uiLabelTranslationMappings,
 } from "@/lib/cv/copied-strings";
 import { apiCall, useDebug } from "@/lib/debug/context";
-import { ANALYSIS_PROMPT, BATCH_CV_GENERATION_PROMPT } from "@/lib/llm/prompts";
+import { DEFAULT_UI_LABELS, mergeUiLabels } from "@/lib/formatting/ui-labels";
+import {
+  ANALYSIS_PROMPT,
+  ATTRIBUTE_MERGE_PROMPT,
+  EXPERIENCE_MERGE_PROMPT,
+  SCORE_PROMPT,
+} from "@/lib/llm/prompts";
 import type {
+  AttributeMergeGroup,
   Biography,
+  ExperienceMergeGroup,
   GenerationSettings,
   GeneratedCvTexts,
   HighLevelAnalysis,
+  ScoreResponse,
   TranslationMapping,
 } from "@/lib/types";
 
-function bulletBudgetKey(analysis: HighLevelAnalysis): string {
-  const units = buildExperienceUnits(analysis).filter(isUnitIncluded);
-  return units
-    .map((unit) => {
-      const id = getUnitCvId(unit);
-      const bullets = rankBulletsForFit(getUnitBullets(unit))
-        .map((bullet) => `${bullet.id}:${bullet.importance}:${bullet.topic}`)
-        .join("~");
-      return `${id}:${bullets}`;
-    })
-    .sort()
-    .join("|");
-}
-
 export default function HomePage() {
   const debug = useDebug();
+  const pipelineGeneration = useRef(0);
 
   const [settings, setSettings] = useState<GenerationSettings>({
     jobDescription: "",
@@ -65,6 +58,8 @@ export default function HomePage() {
     pageCount: 2,
     contacts: emptyContactDetails(),
     language: "eng",
+    scoreCombine: "product",
+    recencyHalfLifeYears: RECENCY_HALF_LIFE_YEARS,
   });
 
   const [biography, setBiography] = useState<Biography | null>(null);
@@ -78,9 +73,6 @@ export default function HomePage() {
     null,
   );
   const [generating, setGenerating] = useState(false);
-  const [generatedBudgetKey, setGeneratedBudgetKey] = useState<string | null>(
-    null,
-  );
   const [contentScrollToId, setContentScrollToId] = useState<string | null>(
     null,
   );
@@ -116,15 +108,8 @@ export default function HomePage() {
   const canAnalyze =
     !!effectiveBiography && settings.jobDescription.trim().length > 0;
 
-  const textsStale = useMemo(() => {
-    if (!analysis || !generatedTexts || !generatedBudgetKey) return false;
-    return bulletBudgetKey(analysis) !== generatedBudgetKey;
-  }, [analysis, generatedTexts, generatedBudgetKey]);
-
-  const canRegenerateTexts = canAnalyze && !!analysis && !!generatedTexts;
-
   const injectIdsAndStore = useCallback(async (bio: Biography) => {
-    const withSkills = ensureSkillsFromDocument(bio);
+    const withSkills = collectBiographyAttributes(bio);
     const withIds = await injectBiographyIds(withSkills);
     setBiography(withIds);
     return withIds;
@@ -132,78 +117,141 @@ export default function HomePage() {
 
   const handleBiographyChange = useCallback(
     async (bio: Biography, _json: string) => {
-      await injectIdsAndStore(bio);
       setAnalysis(null);
       setGeneratedTexts(null);
-      setGeneratedBudgetKey(null);
+      await injectIdsAndStore(bio);
+      setSettings((prev) => ({
+        ...prev,
+        recencyHalfLifeYears: recencyHalfLifeFromBiography(bio),
+      }));
     },
     [injectIdsAndStore],
   );
 
-  const generateTexts = useCallback(
-    async (bio: Biography, nextAnalysis: HighLevelAnalysis) => {
-      setGenerating(true);
-      try {
-        const generateBody = {
+  const scoreAndPublish = useCallback(
+    async (
+      bio: Biography,
+      nextAnalysis: HighLevelAnalysis,
+      texts: GeneratedCvTexts,
+      translations?: Promise<GeneratedCvTexts>,
+      generation = pipelineGeneration.current,
+    ) => {
+      let translatedTexts: GeneratedCvTexts | null = null;
+      let published = false;
+      if (translations) {
+        void translations
+          .then((mapped) => {
+            if (pipelineGeneration.current !== generation) return;
+            translatedTexts = mapped;
+            if (published) setGeneratedTexts(mapped);
+          })
+          .catch(() => {
+            // Logged in debug panel
+          });
+      }
+
+      const scoreUserPayload = buildScoreUserPayload(
+        settings.jobDescription,
+        nextAnalysis,
+        texts,
+        bio,
+      );
+      const scoreResult = await apiCall<{ scores: ScoreResponse }>(
+        "/api/llm/score",
+        {
           jobDescription: settings.jobDescription,
-          biography: bio,
           analysis: nextAnalysis,
+          texts,
+          biography: bio,
+        },
+        debug,
+        {
+          systemPrompt: SCORE_PROMPT,
+          userPrompt: JSON.stringify(scoreUserPayload, null, 2),
+        },
+      );
+      if (pipelineGeneration.current !== generation) return;
+
+      const scored = finalizeScoredAnalysis(
+        bio,
+        applyScoreResponse(
+          nextAnalysis,
+          scoreResult.scores,
+          bio,
+          settings.scoreCombine,
+          settings.recencyHalfLifeYears,
+        ),
+        settings.pageCount,
+      );
+
+      setAnalysis(scored);
+      published = true;
+      if (!translatedTexts) {
+        setGeneratedTexts({
+          ...texts,
+          attributes: texts.attributes ?? generatedTexts?.attributes,
+          uiLabels: mergeUiLabels(undefined),
+          translations: [],
           language: settings.language,
-        };
-
-        const result = await apiCall<GeneratedCvTexts>(
-          "/api/llm/generate-cv",
-          generateBody,
-          debug,
-          {
-            systemPrompt: BATCH_CV_GENERATION_PROMPT,
-            userPrompt: `${summarizeBiographyForDebug(bio)}\n\nSee server response debug.userPrompt for the full experiences_to_generate payload.`,
-          },
-        );
-
-        let nextTexts: GeneratedCvTexts = {
-          ...result,
-          language: settings.language,
-        };
-
-        // Ensure target language: translate all resume strings when not English.
-        if (settings.language !== "eng") {
-          const strings = collectTranslatableCvStrings(
-            bio,
-            nextAnalysis,
-            nextTexts,
-          );
-          if (strings.length > 0) {
-            const translated = await apiCall<{
-              translations: TranslationMapping[];
-              language: string;
-            }>(
-              "/api/llm/translate",
-              { language: settings.language, strings },
-              debug,
-            );
-            nextTexts = applyTranslationMappings(
-              nextTexts,
-              translated.translations,
-              settings.language,
-            );
-          } else {
-            const uiMaps = uiLabelTranslationMappings(nextTexts.uiLabels);
-            nextTexts = {
-              ...nextTexts,
-              translations: uiMaps,
-              language: settings.language,
-            };
-          }
-        }
-
-        setGeneratedTexts(nextTexts);
-        setGeneratedBudgetKey(bulletBudgetKey(nextAnalysis));
-      } finally {
-        setGenerating(false);
+        });
+      } else {
+        setGeneratedTexts(translatedTexts);
       }
     },
-    [debug, settings.jobDescription, settings.language],
+    [
+      debug,
+      generatedTexts?.attributes,
+      settings.jobDescription,
+      settings.language,
+      settings.pageCount,
+      settings.scoreCombine,
+      settings.recencyHalfLifeYears,
+    ],
+  );
+
+  const startTranslations = useCallback(
+    async (
+      bio: Biography,
+      nextAnalysis: HighLevelAnalysis,
+      texts: GeneratedCvTexts,
+      language: string,
+      uiPromise?: Promise<{
+        uiLabels: GeneratedCvTexts["uiLabels"];
+        translations: TranslationMapping[];
+      }>,
+    ): Promise<GeneratedCvTexts> => {
+      const strings = collectTranslatableCvStrings(bio, nextAnalysis, texts);
+      const [uiResult, translated] = await Promise.all([
+        uiPromise ??
+          (language === "eng"
+            ? Promise.resolve({
+                uiLabels: DEFAULT_UI_LABELS,
+                translations: [] as TranslationMapping[],
+              })
+            : apiCall<{
+                uiLabels: GeneratedCvTexts["uiLabels"];
+                translations: TranslationMapping[];
+              }>("/api/llm/translate-ui-labels", { language }, debug)),
+        language === "eng"
+          ? Promise.resolve({ translations: [] as TranslationMapping[] })
+          : apiCall<{
+              translations: TranslationMapping[];
+              language: string;
+            }>("/api/llm/translate", { language, strings }, debug),
+      ]);
+
+      const withUi: GeneratedCvTexts = {
+        ...texts,
+        uiLabels: mergeUiLabels(uiResult.uiLabels),
+        language,
+      };
+      return applyTranslationMappings(
+        withUi,
+        [...(uiResult.translations ?? []), ...translated.translations],
+        language,
+      );
+    },
+    [debug],
   );
 
   const translateCopiedStrings = useCallback(
@@ -213,32 +261,36 @@ export default function HomePage() {
       texts: GeneratedCvTexts,
       language: string,
     ) => {
-      const strings = collectTranslatableCvStrings(bio, nextAnalysis, texts);
-      if (strings.length === 0) {
-        setGeneratedTexts({
-          ...texts,
-          language,
-          translations: [],
-        });
-        return;
-      }
-
-      const result = await apiCall<{
-        translations: TranslationMapping[];
-        language: string;
-      }>("/api/llm/translate", { language, strings }, debug);
-
       setGeneratedTexts(
-        applyTranslationMappings(texts, result.translations, language),
+        await startTranslations(bio, nextAnalysis, texts, language),
       );
     },
-    [debug],
+    [startTranslations],
   );
 
   const handleSettingsChange = useCallback(
     async (next: GenerationSettings) => {
       const previousLanguage = settings.language;
       setSettings(next);
+
+      const formulaChanged = next.scoreCombine !== settings.scoreCombine;
+      const halfLifeChanged =
+        next.recencyHalfLifeYears !== settings.recencyHalfLifeYears;
+      if ((formulaChanged || halfLifeChanged) && biography) {
+        setAnalysis((prev) => {
+          if (!prev) return prev;
+          const withRecency = halfLifeChanged
+            ? recomputeAnalysisRecency(
+                prev,
+                biography,
+                next.recencyHalfLifeYears,
+              )
+            : prev;
+          return orderAttributesByImportance(
+            rescaleAnalysisImportance(withRecency, next.scoreCombine),
+          );
+        });
+      }
 
       if (
         next.language !== previousLanguage &&
@@ -260,6 +312,8 @@ export default function HomePage() {
     },
     [
       settings.language,
+      settings.scoreCombine,
+      settings.recencyHalfLifeYears,
       biography,
       analysis,
       generatedTexts,
@@ -270,6 +324,19 @@ export default function HomePage() {
   const handleAnalyze = useCallback(async () => {
     if (!biography || !settings.jobDescription.trim()) return;
 
+    const generation = ++pipelineGeneration.current;
+    const language = settings.language;
+    const uiLabelsPromise =
+      language === "eng"
+        ? Promise.resolve({
+            uiLabels: DEFAULT_UI_LABELS,
+            translations: [] as TranslationMapping[],
+          })
+        : apiCall<{
+            uiLabels: GeneratedCvTexts["uiLabels"];
+            translations: TranslationMapping[];
+          }>("/api/llm/translate-ui-labels", { language }, debug);
+
     setAnalyzing(true);
     try {
       const withIds = await injectIdsAndStore(biography);
@@ -277,21 +344,67 @@ export default function HomePage() {
       const bioForApi = settings.anonymousMode
         ? applyAnonymousMode(withIds)
         : withIds;
+      const mergeBody = {
+        jobDescription: settings.jobDescription,
+        biography: bioForApi,
+      };
+
+      const [experienceMergeResult, attributeMergeResult] = await Promise.all([
+        apiCall<{ merges: ExperienceMergeGroup[] }>(
+          "/api/llm/merge-experiences",
+          mergeBody,
+          debug,
+          {
+            systemPrompt: EXPERIENCE_MERGE_PROMPT,
+            userPrompt: JSON.stringify(
+              buildExperienceMergeUserPayload(
+                settings.jobDescription,
+                bioForApi,
+              ),
+              null,
+              2,
+            ),
+          },
+        ),
+        apiCall<{ merges: AttributeMergeGroup[] }>(
+          "/api/llm/merge-attributes",
+          mergeBody,
+          debug,
+          {
+            systemPrompt: ATTRIBUTE_MERGE_PROMPT,
+            userPrompt: JSON.stringify(
+              buildAttributeMergeUserPayload(
+                settings.jobDescription,
+                bioForApi,
+              ),
+              null,
+              2,
+            ),
+          },
+        ),
+      ]);
+
+      const experienceMerges = experienceMergeResult.merges ?? [];
+      const attributeMerges = attributeMergeResult.merges ?? [];
+
       const analyzeUserPayload = buildAnalyzeUserPayload(
         settings.jobDescription,
         bioForApi,
-        settings.pageCount,
+        experienceMerges,
+        attributeMerges,
+        language,
       );
       const analyzeBody = {
         jobDescription: settings.jobDescription,
         biography: bioForApi,
-        pageCount: settings.pageCount,
+        experienceMerges,
+        attributeMerges,
+        language,
       };
 
       const result = await apiCall<{
         analysis: HighLevelAnalysis;
-        llmAnalysis?: HighLevelAnalysis;
-        debug?: { systemPrompt?: string; userPrompt?: string };
+        texts: GeneratedCvTexts;
       }>(
         "/api/llm/analyze",
         analyzeBody,
@@ -302,56 +415,40 @@ export default function HomePage() {
         },
       );
 
-      const llmAnalysis = normalizeAnalysis(
-        result.llmAnalysis ?? result.analysis,
-      );
-      const nextAnalysis = expandAnalysisForPageBudget(
+      const translations = startTranslations(
         bioForApi,
-        applyInterestPriority(
-          bioForApi,
-          applyEducationPriority(
-            bioForApi,
-            completeAnalysis(bioForApi, llmAnalysis),
-          ),
-        ),
-        settings.pageCount,
+        result.analysis,
+        result.texts,
+        language,
+        uiLabelsPromise,
       );
-      setAnalysis(nextAnalysis);
-      setAnalyzing(false);
 
-      await generateTexts(bioForApi, nextAnalysis);
+      setAnalyzing(false);
+      setGenerating(true);
+      try {
+        await scoreAndPublish(
+          bioForApi,
+          result.analysis,
+          result.texts,
+          translations,
+          generation,
+        );
+      } finally {
+        setGenerating(false);
+      }
     } catch {
       setAnalyzing(false);
+      setGenerating(false);
     }
   }, [
     biography,
     settings.jobDescription,
     settings.anonymousMode,
-    settings.pageCount,
+    settings.language,
     debug,
     injectIdsAndStore,
-    generateTexts,
-  ]);
-
-  const handleRegenerateTexts = useCallback(async () => {
-    if (!biography || !analysis || !settings.jobDescription.trim()) return;
-
-    try {
-      const withIds = await injectIdsAndStore(biography);
-      const bioForApi = settings.anonymousMode
-        ? applyAnonymousMode(withIds)
-        : withIds;
-      await generateTexts(bioForApi, analysis);
-    } catch {
-      // Error logged in debug panel
-    }
-  }, [
-    biography,
-    analysis,
-    settings.jobDescription,
-    settings.anonymousMode,
-    injectIdsAndStore,
-    generateTexts,
+    scoreAndPublish,
+    startTranslations,
   ]);
 
   return (
@@ -378,13 +475,11 @@ export default function HomePage() {
           canAnalyze={canAnalyze}
           generatedTexts={generatedTexts}
           onGeneratedTextsChange={setGeneratedTexts}
-          onRegenerateTexts={handleRegenerateTexts}
-          canRegenerateTexts={canRegenerateTexts}
-          textsStale={textsStale}
           scrollToId={contentScrollToId}
           onScrollHandled={() => setContentScrollToId(null)}
           onContentItemClick={setCvScrollToId}
           placedBulletCounts={placedBulletCounts}
+          recencyHalfLifeYears={settings.recencyHalfLifeYears}
         />
 
         <CvPreviewSection

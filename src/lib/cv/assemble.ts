@@ -33,9 +33,10 @@ import {
 } from "@/lib/cv/merged-meta";
 import {
   buildAttributeUnits,
-  defaultAttributeSectionTitle,
+  getAttributeUnitCategory,
   getAttributeUnitId,
   getAttributeUnitImportance,
+  getMergedAttributeDisplayName,
   shouldIncludeAttributeCategory,
   type CvAttributeUnit,
 } from "@/lib/analysis/attribute-merges";
@@ -50,6 +51,7 @@ import {
   getExperienceOrganization,
   getExperienceRole,
   isPartTimeExperience,
+  itemCategories,
 } from "@/lib/biography/lookup";
 
 function applyCopiedTranslation(
@@ -119,14 +121,32 @@ function collectAttributeUnitItems(
   unit: CvAttributeUnit,
   generated?: GeneratedCvTexts["attributes"],
   translations?: GeneratedCvTexts["translations"],
+  targetCategory?: string,
 ): { id: string; text: string }[] {
-  const items = unit.type === "single" ? [unit.item] : unit.items;
+  if (unit.type === "merged") {
+    const category = targetCategory || getAttributeUnitCategory(unit);
+    const bucketId = `cat:${category}`;
+    const generatedItems =
+      generated?.[bucketId]?.items ?? generated?.[unit.group.id]?.items;
+    const fallback =
+      unit.group.title?.trim() ||
+      getMergedAttributeDisplayName(biography, unit.group.member_ids);
+    const text =
+      generatedItems?.[unit.group.id] ??
+      applyCopiedTranslation(fallback, translations);
+    return text ? [{ id: unit.group.id, text }] : [];
+  }
+
+  const items = [unit.item];
   const sectionId = getAttributeUnitId(unit);
-  const generatedItems = generated?.[sectionId]?.items;
+  const generatedItems =
+    generated?.[`cat:${targetCategory || unit.item.category}`]?.items ??
+    generated?.[`cat:${unit.item.category}`]?.items ??
+    generated?.[sectionId]?.items;
   const values: { id: string; text: string }[] = [];
 
   for (const item of items) {
-    if (item.relevance_score <= 0 && unit.type === "single") continue;
+    if (item.relevance_score <= 0) continue;
     const source = getAttributeItemById(biography, item.category, item.id);
     const rawValues = getAttributeRowItems(source, item.category);
     for (const raw of rawValues) {
@@ -140,15 +160,6 @@ function collectAttributeUnitItems(
     }
   }
 
-  values.sort((a, b) => {
-    const scoreA =
-      items.find((item) => item.id === a.id)?.relevance_score ?? 0;
-    const scoreB =
-      items.find((item) => item.id === b.id)?.relevance_score ?? 0;
-    if (scoreB !== scoreA) return scoreB - scoreA;
-    return a.text.localeCompare(b.text);
-  });
-
   return values;
 }
 
@@ -157,13 +168,11 @@ function buildAttributeSections(
   analysis: HighLevelAnalysis,
   texts?: GeneratedCvTexts | null,
 ): RenderedCv["attributeSections"] {
-  const units = buildAttributeUnits(analysis)
-    .filter((unit) => getAttributeUnitImportance(unit) > 0)
-    .sort(
-      (a, b) => getAttributeUnitImportance(b) - getAttributeUnitImportance(a),
-    );
+  const units = buildAttributeUnits(analysis).filter(
+    (unit) => getAttributeUnitImportance(unit) > 0,
+  );
 
-  // Group unmerged singles by category into one row per category (unless titled individually by AI).
+  // Group singles and merged items by attribute category (one CV row per category).
   const categoryBuckets = new Map<
     string,
     {
@@ -174,110 +183,67 @@ function buildAttributeSections(
       title: string;
     }
   >();
-  const sections: RenderedCv["attributeSections"] = [];
 
   for (const unit of units) {
-    if (unit.type === "merged") {
-      const id = unit.group.id;
-      const items = collectAttributeUnitItems(
+    const categories = itemCategories({
+      category: getAttributeUnitCategory(unit),
+      categories:
+        unit.type === "merged"
+          ? unit.group.categories ?? unit.items[0]?.categories
+          : unit.item.categories,
+    });
+    for (const category of categories) {
+      if (!category || !shouldIncludeAttributeCategory(analysis, category)) {
+        continue;
+      }
+      const itemValues = collectAttributeUnitItems(
         biography,
         unit,
         texts?.attributes,
         texts?.translations,
+        category,
       );
-      if (items.length === 0) continue;
-      const title =
-        texts?.attributes?.[id]?.title?.trim() ||
-        unit.group.title?.trim() ||
-        defaultAttributeSectionTitle(analysis, unit);
-      sections.push({
-        id,
-        category: title,
-        items: [...items].sort((a, b) => {
-          const scoreA =
-            unit.items.find((item) => item.id === a.id)?.relevance_score ?? 0;
-          const scoreB =
-            unit.items.find((item) => item.id === b.id)?.relevance_score ?? 0;
-          if (scoreB !== scoreA) return scoreB - scoreA;
-          return a.text.localeCompare(b.text);
-        }),
-        order: Math.min(
-          ...unit.items.map((item) =>
-            getCategoryOrder(analysis, item.category),
-          ),
-        ),
-        relevanceScore: Math.max(
-          ...unit.items.map((item) => item.relevance_score ?? 0),
-        ),
-      });
-      continue;
-    }
+      if (itemValues.length === 0) continue;
 
-    const category = unit.item.category;
-    if (!shouldIncludeAttributeCategory(analysis, category)) continue;
-    const bucketId = `cat:${category}`;
-    const itemValues = collectAttributeUnitItems(
-      biography,
-      unit,
-      texts?.attributes,
-      texts?.translations,
-    );
-    if (itemValues.length === 0) continue;
-
-    const existing = categoryBuckets.get(bucketId);
-    if (existing) {
-      for (const value of itemValues) {
-        if (
-          !existing.items.some(
-            (entry) => entry.id === value.id || entry.text === value.text,
-          )
-        ) {
-          existing.items.push(value);
+      const bucketId = `cat:${category}`;
+      const existing = categoryBuckets.get(bucketId);
+      const unitScore = getAttributeUnitImportance(unit);
+      if (existing) {
+        for (const value of itemValues) {
+          if (
+            !existing.items.some(
+              (entry) => entry.id === value.id || entry.text === value.text,
+            )
+          ) {
+            existing.items.push(value);
+          }
         }
+        existing.maxScore = Math.max(existing.maxScore, unitScore);
+      } else {
+        const title =
+          texts?.attributes?.[bucketId]?.title?.trim() ||
+          texts?.attributes?.[category]?.title?.trim() ||
+          getCategoryLabel(analysis, category);
+        categoryBuckets.set(bucketId, {
+          id: bucketId,
+          items: itemValues,
+          order: getCategoryOrder(analysis, category),
+          maxScore: unitScore,
+          title,
+        });
       }
-      existing.maxScore = Math.max(
-        existing.maxScore,
-        unit.item.relevance_score,
-      );
-    } else {
-      const title =
-        texts?.attributes?.[bucketId]?.title?.trim() ||
-        texts?.attributes?.[category]?.title?.trim() ||
-        getCategoryLabel(analysis, category);
-      categoryBuckets.set(bucketId, {
-        id: bucketId,
-        items: itemValues,
-        order: getCategoryOrder(analysis, category),
-        maxScore: unit.item.relevance_score,
-        title,
-      });
     }
   }
 
-  const scoreById = new Map(
-    analysis.attribute_analysis.map((item) => [item.id, item.relevance_score]),
-  );
-  const sortSkillItems = (items: { id: string; text: string }[]) =>
-    [...items].sort((a, b) => {
-      const scoreA = scoreById.get(a.id) ?? 0;
-      const scoreB = scoreById.get(b.id) ?? 0;
-      if (scoreB !== scoreA) return scoreB - scoreA;
-      return a.text.localeCompare(b.text);
-    });
-
-  for (const bucket of categoryBuckets.values()) {
-    sections.push({
+  return [...categoryBuckets.values()]
+    .map((bucket) => ({
       id: bucket.id,
       category: bucket.title,
-      items: sortSkillItems(bucket.items),
+      items: bucket.items,
       order: bucket.order,
       relevanceScore: bucket.maxScore,
-    });
-  }
-
-  return sections.sort(
-    (a, b) => (a.order ?? 99) - (b.order ?? 99),
-  );
+    }))
+    .sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
 }
 
 function formatExperienceTitle(value: string): string {
@@ -333,6 +299,32 @@ function getUnitSortDate(biography: Biography, unit: CvExperienceUnit): number {
   );
 }
 
+function expandExperiencesAcrossCategories(
+  experiences: RenderedCv["experiences"],
+): RenderedCv["experiences"] {
+  const expanded: RenderedCv["experiences"] = [];
+  for (const exp of experiences) {
+    const cats = itemCategories({
+      category: exp.category,
+      categories: exp.categories,
+    });
+    if (cats.length <= 1) {
+      expanded.push({ ...exp, categories: cats });
+      continue;
+    }
+    for (let index = 0; index < cats.length; index++) {
+      const category = cats[index];
+      expanded.push({
+        ...exp,
+        id: index === 0 ? exp.id : `${exp.id}::${category}`,
+        category,
+        categories: cats,
+      });
+    }
+  }
+  return expanded;
+}
+
 export function buildPlaceholderCv(
   biography: Biography,
   analysis: HighLevelAnalysis,
@@ -345,7 +337,7 @@ export function buildPlaceholderCv(
     return buildExperienceEntryFromParts(biography, unit, {
       bulletPoints: bullets.map((bullet, i) => ({
         id: bullet.id,
-        text: `[Bullet point ${i + 1} — click Regenerate to generate tailored content]`,
+        text: `[Bullet point ${i + 1}]`,
         importance: bullet.importance,
         topic: bullet.topic,
       })),
@@ -358,10 +350,10 @@ export function buildPlaceholderCv(
     label: biography.label,
     summary:
       (normalized.summary_importance ?? 70) > 0
-        ? "[Professional summary — click Regenerate to generate tailored content]"
+        ? "[Professional summary]"
         : "",
     summaryImportance: normalized.summary_importance ?? 70,
-    experiences,
+    experiences: expandExperiencesAcrossCategories(experiences),
     attributeSections: buildAttributeSections(biography, normalized),
     categoryOrders: buildCategoryOrders(normalized),
     uiLabels: cvUiLabels(normalized),
@@ -417,7 +409,7 @@ export function buildFinalCv(
         ? (texts.summary ?? biography.summary)
         : "",
     summaryImportance: normalized.summary_importance ?? 70,
-    experiences,
+    experiences: expandExperiencesAcrossCategories(experiences),
     attributeSections: buildAttributeSections(biography, normalized, texts),
     categoryOrders: buildCategoryOrders(normalized),
     uiLabels,
@@ -531,6 +523,10 @@ function buildExperienceEntryFromParts(
   return {
     id: unit.group.id,
     category: primaryItem.category,
+    categories: itemCategories({
+      category: unit.group.category ?? primaryItem.category,
+      categories: unit.group.categories ?? primaryItem.categories,
+    }),
     title,
     subtitle,
     dateRange,
@@ -591,6 +587,7 @@ function buildSingleExperienceEntry(
   return {
     id: item.id,
     category: item.category,
+    categories: itemCategories(item),
     title,
     subtitle,
     dateRange,

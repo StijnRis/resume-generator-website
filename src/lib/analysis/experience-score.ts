@@ -1,5 +1,11 @@
 import { v4 as uuidv4 } from "uuid";
 
+import {
+  clampTen,
+  formatDualScoreReason,
+  importanceFromDualScore,
+} from "@/lib/analysis/dual-score";
+import { remapItemCategories } from "@/lib/biography/lookup";
 import type {
   DynamicCategoryDefinition,
   ExperienceAnalysisItem,
@@ -24,6 +30,121 @@ export function clampBulletImportance(value: number): number {
   return Math.min(MAX_IMPORTANCE, Math.max(0, Math.round(value || 0)));
 }
 
+function scoredBullet(
+  bullet: ExperienceBulletCandidate,
+  id: string,
+): ExperienceBulletCandidate {
+  const relevance =
+    bullet.relevance != null ? clampTen(bullet.relevance) : undefined;
+  const impact = bullet.impact != null ? clampTen(bullet.impact) : undefined;
+  const uniqueness =
+    bullet.uniqueness != null ? clampTen(bullet.uniqueness) : undefined;
+  const recency =
+    bullet.recency != null ? clampTen(bullet.recency) : undefined;
+  const duration =
+    bullet.duration != null ? clampTen(bullet.duration) : undefined;
+  const importance =
+    bullet.importance != null
+      ? clampBulletImportance(bullet.importance)
+      : relevance != null && impact != null
+        ? importanceFromDualScore(
+            relevance,
+            impact,
+            uniqueness,
+            recency ?? 10,
+            duration ?? 10,
+          )
+        : 0;
+  return {
+    id,
+    topic: String(bullet.topic ?? "").trim(),
+    importance,
+    text: bullet.text != null ? String(bullet.text) : "",
+    relevance,
+    relevance_reason: bullet.relevance_reason
+      ? String(bullet.relevance_reason)
+      : undefined,
+    impact,
+    impact_reason: bullet.impact_reason
+      ? String(bullet.impact_reason)
+      : undefined,
+    uniqueness,
+    uniqueness_reason: bullet.uniqueness_reason
+      ? String(bullet.uniqueness_reason)
+      : undefined,
+    recency,
+    duration,
+  };
+}
+
+function scoredAnalysisItem<
+  T extends {
+    relevance?: number;
+    relevance_reason?: string;
+    impact?: number;
+    impact_reason?: string;
+    uniqueness?: number;
+    uniqueness_reason?: string;
+    recency?: number;
+    duration?: number;
+    reason?: string;
+    score_note?: string;
+    relevance_score?: number;
+  },
+>(item: T): T & { relevance_score: number; reason: string } {
+  const relevance =
+    item.relevance != null ? clampTen(item.relevance) : undefined;
+  const impact = item.impact != null ? clampTen(item.impact) : undefined;
+  const uniqueness =
+    item.uniqueness != null ? clampTen(item.uniqueness) : undefined;
+  const recency =
+    item.recency != null ? clampTen(item.recency) : undefined;
+  const duration =
+    item.duration != null ? clampTen(item.duration) : undefined;
+  const relevance_score =
+    item.relevance_score != null
+      ? clampBulletImportance(item.relevance_score)
+      : relevance != null && impact != null
+        ? importanceFromDualScore(
+            relevance,
+            impact,
+            uniqueness,
+            recency ?? 10,
+            duration ?? 10,
+          )
+        : 0;
+  const reason =
+    formatDualScoreReason({
+      relevance,
+      relevance_reason: item.relevance_reason,
+      impact,
+      impact_reason: item.impact_reason,
+      uniqueness,
+      uniqueness_reason: item.uniqueness_reason,
+      recency,
+      duration,
+      reason: item.reason,
+      score_note: item.score_note,
+    }) || String(item.reason ?? "");
+  return {
+    ...item,
+    relevance,
+    impact,
+    uniqueness,
+    recency,
+    duration,
+    relevance_reason: item.relevance_reason
+      ? String(item.relevance_reason)
+      : undefined,
+    impact_reason: item.impact_reason ? String(item.impact_reason) : undefined,
+    uniqueness_reason: item.uniqueness_reason
+      ? String(item.uniqueness_reason)
+      : undefined,
+    relevance_score,
+    reason,
+  };
+}
+
 /**
  * Clamp bullet fields. Preserve unique stable ids; rewrite missing/duplicate/
  * model-style ids (`b1`, `bullet-1`) to `${ownerId}-bN`.
@@ -45,12 +166,7 @@ export function normalizeBullets(
       }
     }
     seen.add(id);
-    return {
-      id,
-      topic: String(bullet.topic ?? "").trim(),
-      importance: clampBulletImportance(bullet.importance ?? 0),
-      text: bullet.text != null ? String(bullet.text) : "",
-    };
+    return scoredBullet(bullet, id);
   });
 }
 
@@ -60,12 +176,9 @@ export function assignBulletIds(
   ownerId: string,
 ): ExperienceBulletCandidate[] {
   if (!Array.isArray(bullets)) return [];
-  return bullets.map((bullet, index) => ({
-    id: `${ownerId}-b${index + 1}`,
-    topic: String(bullet.topic ?? "").trim(),
-    importance: clampBulletImportance(bullet.importance ?? 0),
-    text: bullet.text != null ? String(bullet.text) : "",
-  }));
+  return bullets.map((bullet, index) =>
+    scoredBullet(bullet, `${ownerId}-b${index + 1}`),
+  );
 }
 
 /** Eligible bullets (importance > 0), highest importance first. */
@@ -148,21 +261,27 @@ export function normalizeAnalysis(
         const memberIds = [...new Set(group.member_ids.filter(Boolean))];
         if (memberIds.length < 2) return null;
         const id = String(group.id || "").trim() || `merge-${uuidv4()}`;
-        return {
-          ...group,
-          id,
-          member_ids: memberIds,
-          category: remapCategory(String(group.category ?? ""), categoryRemap),
-          relevance_score: clampBulletImportance(group.relevance_score ?? 0),
-          bullets: assignBulletIds(group.bullets, id),
-        };
+        return remapItemCategories(
+          {
+            ...scoredAnalysisItem(group),
+            id,
+            member_ids: memberIds,
+            category: String(group.category ?? ""),
+            categories: group.categories,
+            score_reason:
+              formatDualScoreReason(group) ||
+              String(group.score_reason ?? "").trim(),
+            bullets: assignBulletIds(group.bullets, id),
+          },
+          (label) => remapCategory(label, categoryRemap),
+        );
       })
       .filter(
         (group): group is NonNullable<typeof group> => group != null,
       ),
     attribute_merges: analysis.attribute_merges ?? [],
     experience_analysis: analysis.experience_analysis.map((item) => {
-      let importance = item.relevance_score;
+      const scored = scoredAnalysisItem(item);
       let bullets = assignBulletIds(item.bullets, item.id);
 
       // Legacy: suggested_bullet_points / topics
@@ -191,12 +310,13 @@ export function normalizeAnalysis(
       // Legacy 1–5 scale without bullets.
       if (
         bullets.length === 0 &&
-        importance >= 0 &&
-        importance <= 5 &&
-        importance > 0
+        scored.relevance_score >= 0 &&
+        scored.relevance_score <= 5 &&
+        scored.relevance_score > 0 &&
+        item.relevance == null
       ) {
         bullets = normalizeBullets(
-          Array.from({ length: importance }, (_, index) => ({
+          Array.from({ length: scored.relevance_score }, (_, index) => ({
             id: "",
             topic: "",
             importance: 40 + index * 10,
@@ -206,24 +326,20 @@ export function normalizeAnalysis(
         );
       }
 
-      return {
-        ...item,
-        category: remapCategory(String(item.category), categoryRemap),
-        relevance_score: Math.min(
-          MAX_IMPORTANCE,
-          Math.max(0, importance ?? 0),
-        ),
-        bullets,
-      };
+      return remapItemCategories(
+        {
+          ...scored,
+          bullets,
+        },
+        (label) => remapCategory(label, categoryRemap),
+      );
     }),
-    attribute_analysis: analysis.attribute_analysis.map((item) => ({
-      ...item,
-      category: remapCategory(String(item.category), categoryRemap),
-      relevance_score: Math.min(
-        MAX_IMPORTANCE,
-        Math.max(0, item.relevance_score ?? 0),
-      ),
-    })),
+    attribute_analysis: analysis.attribute_analysis.map((item) => {
+      const scored = scoredAnalysisItem(item);
+      return remapItemCategories(scored, (label) =>
+        remapCategory(label, categoryRemap),
+      );
+    }),
   };
 }
 

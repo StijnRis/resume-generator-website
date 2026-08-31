@@ -1,13 +1,24 @@
-import type { Biography, BiographyAttribute } from "@/lib/types";
+import type {
+  Biography,
+  BiographyAttribute,
+  BiographyExperience,
+} from "@/lib/types";
 import { getExperiences } from "@/lib/biography/flat";
 
-function uniquePreserveOrder(values: string[]): string[] {
+const GENERIC_SKILL_BUCKET =
+  /^(technologies|skills|technical skills|tools|programming languages|competencies|expertise|tech stack)$/i;
+
+function normalizeName(value: string): string {
+  return value.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function uniqueNames(values: string[]): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
   for (const value of values) {
     const trimmed = value.trim();
     if (!trimmed) continue;
-    const key = trimmed.toLowerCase();
+    const key = normalizeName(trimmed);
     if (seen.has(key)) continue;
     seen.add(key);
     result.push(trimmed);
@@ -15,81 +26,36 @@ function uniquePreserveOrder(values: string[]): string[] {
   return result;
 }
 
+function sportsExperienceToAttribute(
+  item: BiographyExperience,
+): BiographyAttribute {
+  return {
+    type: "sports",
+    id: item.id,
+    name: item.title || item.organization || "Sport",
+    title: item.title,
+    summary: item.summary,
+    highlights: item.highlights,
+  };
+}
+
+/** Sports belong on the attributes list, not as resume experience entries. */
+export function relocateSportsToAttributes(biography: Biography): Biography {
+  const sports = biography.experiences.filter((item) => item.type === "sports");
+  if (sports.length === 0) return biography;
+  return {
+    ...biography,
+    experiences: biography.experiences.filter((item) => item.type !== "sports"),
+    attributes: [
+      ...biography.attributes,
+      ...sports.map(sportsExperienceToAttribute),
+    ],
+  };
+}
+
 function collectStrings(field: unknown): string[] {
   if (!Array.isArray(field)) return [];
   return field.map((value) => String(value ?? "").trim()).filter(Boolean);
-}
-
-function flattenExistingSkills(attributes: BiographyAttribute[]): string[] {
-  const found: string[] = [];
-  for (const attr of attributes) {
-    if (attr.type !== "skills") continue;
-    const keywords = collectStrings(attr.keywords);
-    if (keywords.length > 0) {
-      found.push(...keywords);
-      continue;
-    }
-    const name = String(attr.name ?? "").trim();
-    if (name && !/^technologies$/i.test(name)) {
-      found.push(name);
-    }
-  }
-  return found;
-}
-
-function collectFromExperiences(
-  biography: Biography,
-  field: "skills" | "tools",
-): string[] {
-  const found: string[] = [];
-  for (const item of getExperiences(biography)) {
-    found.push(...collectStrings(item[field]));
-  }
-  return found;
-}
-
-const LOOKS_LIKE_SENTENCE =
-  /^(developed|built|led|created|managed|implemented|designed|worked|responsible|helped|improved|increased|reduced|collaborated)\b/i;
-
-/** Pull short comma/slash-separated skill lists out of highlights and summaries. */
-function collectSkillListsFromText(values: string[]): string[] {
-  const found: string[] = [];
-  for (const value of values) {
-    const parts = value
-      .split(/[,;/|]| and /i)
-      .map((part) => part.trim())
-      .filter(Boolean);
-    if (parts.length < 2) continue;
-    if (
-      !parts.every(
-        (part) =>
-          part.length <= 40 &&
-          part.split(/\s+/).length <= 4 &&
-          !LOOKS_LIKE_SENTENCE.test(part) &&
-          !/[.!?]$/.test(part),
-      )
-    ) {
-      continue;
-    }
-    found.push(...parts);
-  }
-  return found;
-}
-
-function collectSkillsMentionedInExperiences(biography: Biography): string[] {
-  const found: string[] = [];
-  for (const item of getExperiences(biography)) {
-    found.push(...collectStrings(item.skills));
-    found.push(...collectStrings(item.tools));
-    found.push(
-      ...collectSkillListsFromText([
-        ...collectStrings(item.highlights),
-        item.summary ?? "",
-        item.goal ?? "",
-      ]),
-    );
-  }
-  return found;
 }
 
 function indexByName(
@@ -99,65 +65,93 @@ function indexByName(
   const map = new Map<string, BiographyAttribute>();
   for (const attr of attributes) {
     if (attr.type !== type) continue;
-    const name = String(attr.name ?? "").trim();
+    const name = String(attr.name ?? attr.title ?? attr.value ?? "").trim();
     if (!name) continue;
-    const key = name.toLowerCase();
+    const key = normalizeName(name);
     if (!map.has(key)) map.set(key, attr);
   }
   return map;
 }
 
-function toNamedCard(
+/** JSON Resume skill rows often store real skills in `keywords`. */
+function namesFromSkillAttribute(attr: BiographyAttribute): string[] {
+  const keywords = collectStrings(attr.keywords);
+  const name = String(attr.name ?? attr.title ?? attr.value ?? "").trim();
+  if (keywords.length > 0) {
+    if (name && !GENERIC_SKILL_BUCKET.test(name)) {
+      return uniqueNames([name, ...keywords]);
+    }
+    return uniqueNames(keywords);
+  }
+  if (name && !GENERIC_SKILL_BUCKET.test(name)) return [name];
+  return [];
+}
+
+function reuseOrCreate(
   name: string,
   type: "skills" | "tools",
   existing: Map<string, BiographyAttribute>,
 ): BiographyAttribute {
-  const prev = existing.get(name.toLowerCase());
+  const prev = existing.get(normalizeName(name));
   if (prev) {
-    return {
-      ...prev,
-      type,
-      name,
-      ...(type === "skills" ? { keywords: [] } : {}),
-    };
+    const { keywords: _keywords, ...rest } = prev;
+    return { ...rest, type, name };
   }
-  return type === "skills"
-    ? { type: "skills", name, keywords: [] }
-    : { type: "tools", name };
+  return { type, name };
+}
+
+function otherAttributeKey(attr: BiographyAttribute): string {
+  const name = String(
+    attr.name ?? attr.title ?? attr.value ?? attr.language ?? "",
+  ).trim();
+  return `${attr.type}:${normalizeName(name)}`;
 }
 
 /**
- * Flatten skills/tools harvested from experiences into attribute cards
- * so skills used elsewhere on the resume also appear in the Skills list.
- * Preserves other attribute types and existing ids when the name matches.
+ * Collect every attribute for the AI pipeline: existing biography attributes
+ * plus skills/tools listed on experiences. Exact-name duplicates are dropped.
+ * Near-duplicates (Mentorship ⊂ Technical Mentorship) are left for merge.
  */
-export function ensureSkillsFromDocument(biography: Biography): Biography {
-  const otherAttributes = biography.attributes.filter(
-    (attr) => attr.type !== "skills" && attr.type !== "tools",
-  );
+export function collectBiographyAttributes(biography: Biography): Biography {
+  biography = relocateSportsToAttributes(biography);
   const existingSkills = indexByName(biography.attributes, "skills");
   const existingTools = indexByName(biography.attributes, "tools");
 
-  const skills = uniquePreserveOrder([
-    ...flattenExistingSkills(biography.attributes),
-    ...collectFromExperiences(biography, "skills"),
-    ...collectSkillsMentionedInExperiences(biography),
+  const otherAttributes: BiographyAttribute[] = [];
+  const seenOther = new Set<string>();
+  for (const attr of biography.attributes) {
+    if (attr.type === "skills" || attr.type === "tools") continue;
+    const key = otherAttributeKey(attr);
+    if (!key.endsWith(":") && seenOther.has(key)) continue;
+    if (!key.endsWith(":")) seenOther.add(key);
+    const { keywords: _keywords, ...rest } = attr;
+    otherAttributes.push(rest);
+  }
+
+  const skillNames = uniqueNames([
+    ...biography.attributes
+      .filter((attr) => attr.type === "skills")
+      .flatMap(namesFromSkillAttribute),
+    ...getExperiences(biography).flatMap((item) => collectStrings(item.skills)),
   ]);
 
-  const tools = uniquePreserveOrder([
+  const skillKeys = new Set(skillNames.map(normalizeName));
+  const toolNames = uniqueNames([
     ...biography.attributes
       .filter((attr) => attr.type === "tools")
-      .map((attr) => String(attr.name ?? "").trim())
-      .filter(Boolean),
-    ...collectFromExperiences(biography, "tools"),
-  ]);
+      .flatMap(namesFromSkillAttribute),
+    ...getExperiences(biography).flatMap((item) => collectStrings(item.tools)),
+  ]).filter((name) => !skillKeys.has(normalizeName(name)));
 
   return {
     ...biography,
     attributes: [
       ...otherAttributes,
-      ...skills.map((name) => toNamedCard(name, "skills", existingSkills)),
-      ...tools.map((name) => toNamedCard(name, "tools", existingTools)),
+      ...skillNames.map((name) => reuseOrCreate(name, "skills", existingSkills)),
+      ...toolNames.map((name) => reuseOrCreate(name, "tools", existingTools)),
     ],
   };
 }
+
+/** @deprecated Use collectBiographyAttributes */
+export const ensureSkillsFromDocument = collectBiographyAttributes;

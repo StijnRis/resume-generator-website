@@ -8,6 +8,9 @@ import experienceTextSchema from "./schemas/experience-text.json";
 import relevanceSchema from "./schemas/relevance.json";
 import resumeSchema from "./schemas/resume.json";
 import translateSchema from "./schemas/translate.json";
+import uiLabelsSchema from "./schemas/ui-labels.json";
+import mergesSchema from "./schemas/merges.json";
+import scoresSchema from "./schemas/scores.json";
 import {
   formatValidationErrorsList,
   formatValidationErrorsText,
@@ -25,6 +28,9 @@ const validators = {
   experienceText: ajv.compile(experienceTextSchema),
   batchedCvText: ajv.compile(batchedCvTextSchema),
   translate: ajv.compile(translateSchema),
+  uiLabels: ajv.compile(uiLabelsSchema),
+  merges: ajv.compile(mergesSchema),
+  scores: ajv.compile(scoresSchema),
 };
 
 export interface ValidationResult<T> {

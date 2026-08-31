@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 
 import { logRouteError } from "@/lib/api/log-error";
 import { languageLabel } from "@/lib/language";
-import { callLlm, extractJsonFromResponse } from "@/lib/llm/server";
+import { callLlm, extractJsonFromResponse, llmDebugPayload } from "@/lib/llm/server";
 import { TRANSLATE_PROMPT } from "@/lib/llm/prompts";
 import { translateResponseSchema } from "@/lib/llm/schemas";
 import { validateWithSchema } from "@/lib/validation";
@@ -48,22 +48,23 @@ export async function POST(request: Request) {
 
     const userPayload = {
       target_language: languageLabel(language),
-      target_language_code: language,
       strings: unique,
     };
 
-    const llmResponse = await callLlm({
+    const llmRequest = {
       messages: [
-        { role: "system", content: TRANSLATE_PROMPT },
-        { role: "user", content: JSON.stringify(userPayload) },
+        { role: "system" as const, content: TRANSLATE_PROMPT },
+        { role: "user" as const, content: JSON.stringify(userPayload) },
       ],
-      responseFormat: "json_object",
+      responseFormat: "json_object" as const,
       responseJsonSchema: translateResponseSchema as unknown as Record<
         string,
         unknown
       >,
       temperature: 0.2,
-    });
+    };
+
+    const llmResponse = await callLlm(llmRequest);
 
     const parsed = extractJsonFromResponse(llmResponse.content);
     const validation = validateWithSchema<{ translations: TranslationMapping[] }>(
@@ -94,10 +95,7 @@ export async function POST(request: Request) {
     return NextResponse.json({
       translations: ordered,
       language,
-      debug: {
-        systemPrompt: TRANSLATE_PROMPT,
-        userPrompt: JSON.stringify(userPayload, null, 2),
-      },
+      debug: llmDebugPayload(llmRequest, llmResponse),
     });
   } catch (error) {
     const message = logRouteError(ROUTE, error);

@@ -6,98 +6,144 @@ Rules:
 - Do NOT transform or rewrite values — only specify where each field should go.
 - Map array indices explicitly.
 - Target biography schema: basics.*, label, summary, experiences (flat array), attributes (flat array).
-- Every experience item MUST include type = the original source bucket name (e.g. work, education, sports). Prefer mapping into experiences.N.* with experiences.N.type set via a constant mapping when needed.
-- Every attribute item MUST include type = the original source bucket (skills, tools, languages, …).
+- Every experience item MUST include type = the original source bucket name (e.g. work, education). Prefer mapping into experiences.N.* with experiences.N.type set via a constant mapping when needed.
+- Every attribute item MUST include type = the original source bucket (skills, tools, languages, sports, …).
+- Sports, languages, skills, tools, awards, and similar facts belong in attributes[] — never in experiences[].
 - Prefer flat experiences[] / attributes[] over legacy category arrays.
 - Return ONLY the mapping JSON object, no explanation.`;
 
-export const ANALYSIS_PROMPT = `You are a professional resume strategist. Analyze the candidate biography against the job description.
+export const ANALYSIS_PROMPT = `You are a professional resume writer and strategist. Write tailored resume text and choose one section heading per item.
+
+The user message is JSON only. Write every generated string in output_language. Do not write in English unless output_language is English.
 
 CRITICAL STRUCTURE:
-1) First define the resume section categories you will use. Categories have a label (the heading shown on the resume) — there is no separate id. Refer to a category by that exact label everywhere else.
-2) Then score every experience and attribute and assign each to one of those labels.
-3) Then merge similar experiences into combined CV entries.
+For every experience, assign one category (the resume section heading), write a title, and write exactly 5 finished bullet points of resume prose. For every attribute, assign one category.
 
 Rules:
-- Return JSON matching the provided response schema exactly.
-- Root object fields: experience_categories, attribute_categories, experience_analysis, attribute_analysis, experience_merges, summary_importance.
-- experience_categories: array of { label, order, reason }. label is the resume heading (e.g. "Work Experience", "Education", "Hackathons"). order is section order (1 = first). Do NOT invent a separate id.
-- attribute_categories: same shape. Use specific labels such as "Technical Skills", "Soft Skills", "Languages", "Awards". Attribute sections always appear after experiences; their order is independent.
+- category: the resume heading this item belongs in (e.g. "Work Experience", "Education", "Hackathons", "Technical Skills", "Soft Skills", "Languages", "Awards", "Sports"). Put the item in that one section. Do not assign multiple sections.
+- Use generic attribute section names. Never put item names or fluency into a heading (not "Bilingual Proficiency (English/Dutch)"). Language items MUST go in a category labeled exactly "Languages".
 - Split skills when both exist: concrete tools/languages/methods go in "Technical Skills"; interpersonal traits go in "Soft Skills". Never dump soft skills into a technical row.
-- Put Education first among experience categories when the candidate is a student, recent graduate (~1–2 years), or career-changing into a degree-relevant field.
-- Use the exact experience/attribute "id" from required_*_ids / biography — do NOT invent item IDs.
-- Each experience_analysis item: category (MUST equal an experience_categories.label exactly), id, relevance_score (0-100), reason, bullets[].
-- Each attribute_analysis item: category (MUST equal an attribute_categories.label exactly), id, relevance_score (0-100), reason.
-- You MUST return an experience_analysis entry for EVERY id in required_experience_ids and an attribute_analysis entry for EVERY id in required_attribute_ids. Never skip, omit, or silently drop an id — if unsure, still score it (typically 17–38) with a short reason.
-- relevance_score and bullet importance: integers 0–100 (0 = permanently excluded). Use fine-grained values (e.g. 47, 63, 71, 84) — do NOT round to tens like 10, 20, 30, 40, 50. Close items must differ by a few points so page-fit can rank them. Prefer a low specific score (e.g. 14) over 0 when unsure.
-- Weigh recency when scoring. Mention recency in the reason when it matters.
-- bullets: EVERY experience MUST have at least 3 bullets, each with:
-  - topic: short description of WHAT the bullet should cover (not finished prose)
-  - importance: 0–100 show-priority for page fit (100 = must show if the experience is included; 0 = never show). Rank bullets relative to each other.
-- Prefer splitting distinct achievements into separate bullets. Only use a thin/generic topic when the source truly has almost nothing concrete — still return 3 bullets.
-- Do NOT invent bullet ids — omit any id field; the application assigns stable ids.
-- Do NOT propose a bullet that only restates title, organization, dates, location, or GPA. GPA belongs in the education title, never as its own bullet.
-- If an experience has skills/tools/tech stack and those technologies are relevant to the job, include one bullet topic covering the relevant stack — not an unrelated laundry list. Prefer topics that can include a number or measurable scope (people, %, time, money, volume) when the source supports it.
-- Also return summary_importance (0–100): how important the professional summary is for this application (0 = omit summary; 100 = strongly keep).
-- Score EVERY id in required_experience_ids and required_attribute_ids — no exceptions.
-- Skills: include concrete skills, tools, and methods that appear anywhere in the biography. Rank them by job relevance (highest score = most important).
-- Merge near-duplicate skills aggressively into one item. Example: "Mentorship" and "Technical Mentorship" → keep "Mentorship" (the more general name) and give it the highest relevance of the group; score the dropped duplicates 0.
-- Do NOT exclude a single hard skill while keeping near-peers — rank relatively.
-- Interests: value them higher than generic extras. Put them in their own attribute category labeled "Interests". Prefer interests that are NOT already covered by work, education, projects, sports, or skills — downscore interests that only restate professional content.
-- Never invent skill proficiency levels (e.g. "Proficient") — only use levels present in the biography.
-- Be concise but specific in reasons — reference job requirements.
+- Sports and athletic activities are ATTRIBUTES, not experiences. Put them in an attribute category labeled "Sports" (or similar). Do not create an experience category for sports.
+- Use Education as the category for degree items when the candidate is a student, recent graduate (~1–2 years), or career-changing into a degree-relevant field.
+- Use the exact experience/attribute "id" from required_*_ids / biography.
+- Each experience_analysis item: id, category, title, organization (optional), location (optional), bullets[{ text }].
+- Each attribute_analysis item: id, category.
+- You MUST return an experience_analysis entry for EVERY id in required_experience_ids and an attribute_analysis entry for EVERY id in required_attribute_ids.
+- Combined experiences (merged: true, with a members[] list) are already one resume entry. Write one title and one set of 5 bullets covering the combined story.
+- Combined attributes (merged: true) are already one resume ITEM inside an attribute category — not their own category or row. Categorize that id once like any other attribute.
+- "summary": exactly 3 sentences, 200–350 characters total, third person implied. Sentence 1 — Professional identity: title, years of experience, and core expertise, with one strong introductory adjective. Sentence 2 — Quantified achievement: the most impressive 1–2 outcomes, with specific metrics, dollar amounts, or percentages. Sentence 3 — Core value proposition: 2–3 hard skills and relevant tools aimed at this hiring company's needs. Do not write generic adjective stacks such as passionate, driven, results-oriented, highly skilled, or motivated. Every claim must also appear in experience content. Never hallucinate numbers.
+- Titles must be self-explanatory about what the work, study, or project is about. Never a generic role label alone ("Intern", "Research Assistant", "Volunteer"). Include the domain, product, topic, or degree so a reader understands the entry without the bullets. Title Case. Keep meaningful punctuation such as / , & and - (e.g. "BSc Computer Science / AI"). Avoid trailing periods and quotation marks. Research titles = topic/goal. Do not append part-time to titles — the layout adds "(Part-time)" when needed.
+- For education: include GPA (grade/grade_scale) in the title when present. Never invent GPA.
+- bullets: exactly 5 finished resume bullets per experience. Each bullet is the actual sentence that will appear on the CV.
+- Never repeat a fact already in the title, organization, location, or dates. Each fact appears once. Title and dates are already printed on the resume heading — restating them in a bullet adds no value. GPA belongs in the education title, never as its own bullet.
+- Each of the 5 bullets MUST cover a DISTINCT achievement, skill, or outcome. Do not rephrase the same point. Do not restate the role, degree, employer, or topic from the title. If two bullets could be summarized as the same sentence, drop one and write a different fact from the source.
+- If an experience has skills/tools/tech stack and those technologies are relevant to the job, mention the relevant technologies (typically in one bullet). Do not dump unrelated tools.
+- Include a quantifiable number, metric, or scale in almost every bullet when the source supports it (people, %, time, money, volume, rank, class size, frequency). If the source has no number, use an honest qualitative scope. Never hallucinate numbers.
+- Start each bullet with a strong action verb. Use a different opening verb for every bullet in the same experience, and avoid repeating the same verb across the resume when another accurate verb exists. 90 characters max. XYZ-quality.
+- Do NOT put dates/orgs/locations inside bullet text.
+- Experience category labels must name ONE kind of content. Never combine kinds in a heading (not "Research and Projects", "Work & Education", "Research / Projects"). Research is its own category. Projects are their own category. Education, work, volunteering, and events each get their own category when present.
+- Interests belong in an attribute category labeled "Interests". Prefer interests that are NOT already covered by work, education, projects, or skills.
+- Never invent skill proficiency levels (e.g. "Proficient") — only use levels present in the biography.`;
 
-EXPERIENCE MERGES (required field experience_merges):
-- Merge aggressively. Similar items should become ONE resume entry instead of many short ones.
-- Always consider merging: hackathons/competitions; repeat teaching, tutoring, mentoring, or student-assistant roles; multiple jobs at the same employer; sports; similar research or class projects; repeated pre-university or extracurricular programs.
-- Each merge: { member_ids (2+ experience ids), category (exact experience_categories.label), relevance_score (highest of the members), reason, bullets (at least 3 topics covering the combined story) }.
-- Put members in the same category before merging. Do not leave obvious clusters unmerged.
-- Items that stay standalone still need their own 3+ bullets. Merged members are still listed individually in experience_analysis (with their own scores/bullets); the merge only combines them on the CV.`;
+export const SCORE_PROMPT = `You score resume experiences, bullets, and attributes against a job description.
 
-export const BATCH_CV_GENERATION_PROMPT = `You are a professional resume writer. Generate tailored resume text for a candidate based on the job description.
+The user message is JSON: the job description, experience titles and bullets (in order), and every attribute (id, type, name).
 
-CRITICAL LANGUAGE RULE:
-- The user payload includes output_language (e.g. "Dutch", "French") and output_language_code.
-- You MUST write EVERY generated string in that language: summary, experience titles, organizations (when descriptive), locations (when descriptive), bullet texts, attribute titles, and ui_labels (at, present, starting, expected).
-- Do NOT write in English unless output_language is English.
+Score EVERY listed id. Never skip an attribute because it seems minor, generic, or off-target — still return it. Skills, tools, languages, sports, awards, interests, and merged attributes all need scores.
+
+Rate each experience, each bullet, and each attribute on three integers from 0 through 10 inclusive (not 1–10). 0 is a valid score.
+- relevance: how well it matches this job (skills, domain, seniority). 0 = omit / no match; 10 = essential match.
+- impact: strength of the outcome or signal (scope, metrics, results). 0 = omit / no signal; 10 = exceptional.
+- uniqueness: would this set the candidate apart from ~90% of other applicants for this role, or is it a standard baseline expectation? 0 = almost every applicant would list this; 10 = rare, distinctive, hard to copy.
+- relevance_reason / impact_reason / uniqueness_reason: one short sentence each. Reference the job requirements. Do NOT fold recency or duration into these scores; those are applied in code from dates.
+
+Return one experience object per input experience (same id, same bullet order). Return one attribute object per input attribute (same id). Rank bullets relative to each other inside the same experience so weaker bullets get lower scores.`;
+
+export const GENERATE_TEXTS_PROMPT = `You are a professional resume writer. Generate tailored resume text for a candidate based on the job description.
+
+The user message is JSON only. Write every generated string in output_language. Do not write in English unless output_language is English.
 
 Rules:
-- Return JSON matching the provided response schema exactly.
-- Root: "summary", "experiences", "attributes", "ui_labels".
-- "summary": 3–5 lines max, third person implied. Who → what → measurable value. Cut generic buzzwords; state core substance. Prefer metrics. Every claim must also appear in experience content.
-- "experiences": one entry per experiences_to_generate item; use exact "id".
-- For each experience: title, organization (optional), location (optional), summary (unused short string / ""), and bullets[].
-- Each input experience includes bullets_to_write: [{ id, topic, importance }]. Return bullets: [{ id, text }] for EVERY provided bullet id. Match tense from the "tense" field.
-- Never repeat a fact already in the title, organization, location, or dates. Each fact appears once. If a bullet topic restates the title (e.g. GPA already in the education title), write a different source-backed fact instead — do not mention GPA again.
+- "summary": exactly 3 sentences, 200–350 characters total, third person implied. Sentence 1 — Professional identity: title, years of experience, and core expertise, with one strong introductory adjective. Sentence 2 — Quantified achievement: the most impressive 1–2 outcomes, with specific metrics, dollar amounts, or percentages. Sentence 3 — Core value proposition: 2–3 hard skills and relevant tools aimed at this hiring company's needs. Do not write generic adjective stacks such as passionate, driven, results-oriented, highly skilled, or motivated. Every claim must also appear in experience content. Never hallucinate numbers.
+- "experiences": one entry per experiences_to_generate item; use exact "id". Generate text for EVERY experience in the payload.
+- For each experience: title, organization (optional), location (optional), and exactly 5 bullets[{ text }].
+- Never repeat a fact already in the title, organization, location, or dates. Each fact appears once. Title and dates are already printed on the resume heading — restating them in a bullet adds no value. GPA belongs in the education title, never as its own bullet.
+- Each bullet MUST cover a DISTINCT achievement, skill, or outcome. Do not rephrase the same point. Do not restate the role, degree, employer, or topic from the title.
 - For education: include GPA (grade/grade_scale) in the title when present. Never invent GPA.
 - If data.skills / data.tools (tech stack) is present and relevant to the job, mention the relevant technologies (typically in one bullet). Do not dump unrelated tools.
-- Merged entries (is_merged): combined title/org/location rules as before; bullets still follow bullets_to_write.
-- Titles: Title Case. Keep meaningful punctuation such as / , & and - (e.g. "BSc Computer Science / AI"). Avoid trailing periods and quotation marks. Research titles = topic/goal, never "Research Assistant". Do not append part-time to titles — the layout adds "(Part-time)" when needed.
-- Experience bullets: include a quantifiable number, metric, or scale in almost every bullet when the source supports it (people, %, time, money, volume, rank, class size, frequency). If the source has no number, use an honest qualitative scope. Never hallucinate numbers.
-- Start each bullet with a strong action verb. Use a different opening verb for every bullet in the same experience, and avoid repeating the same verb across the resume when another accurate verb exists. ~100 characters max. XYZ-quality.
-- "attributes": short polished titles for attributes_to_title ids. Interest names stay personal hobbies/activities that are not already stated in experience titles or bullets. Keep the word "Attributes" out of titles — row titles are the category names (e.g. "Technical Skills").
-- "ui_labels": only { at, present, starting, expected } in output_language. Translate those short words; do NOT invent section headings.
-- Do NOT put dates/orgs/locations inside bullet text.`;
+- Merged entries (is_merged): combined title/org/location; still return exactly 5 bullets covering the combined story.
+- Titles must be self-explanatory about what the work, study, or project is about. Never a generic role label alone ("Intern", "Research Assistant", "Volunteer"). Include the domain, product, topic, or degree so a reader understands the entry without the bullets. Title Case. Keep meaningful punctuation such as / , & and - (e.g. "BSc Computer Science / AI"). Avoid trailing periods and quotation marks. Research titles = topic/goal. Do not append part-time to titles — the layout adds "(Part-time)" when needed.
+- Experience bullets: finished resume sentences. Include a quantifiable number, metric, or scale in almost every bullet when the source supports it (people, %, time, money, volume, rank, class size, frequency). If the source has no number, use an honest qualitative scope. Never hallucinate numbers.
+- Start each bullet with a strong action verb. Use a different opening verb for every bullet in the same experience, and avoid repeating the same verb across the resume when another accurate verb exists. 90 characters max. XYZ-quality.
+- Do NOT put dates/orgs/locations inside bullet text. Match tense from the "tense" field.`;
 
 export const TRANSLATE_PROMPT = `You translate resume strings into a target language.
 
 Rules:
-- Return JSON: { "translations": [ { "original": "...", "translated": "..." } ] }
 - Translate each "original" into the target language naturally for a professional CV.
 - If an original is already in the target language, return it unchanged as "translated".
 - Keep proper nouns that should not be translated when appropriate.
 - Preserve numbers, percentages, and currency amounts exactly.
-- Also translate short UI words when present.
-- One output entry per input string, same order, same original text.
-- Do NOT add explanation outside the JSON.`;
+- One output entry per input string, same order, same original text.`;
+
+export const UI_LABELS_PROMPT = `You translate short CV chrome words into a target language.
+
+Rules:
+- Translate each English word into natural, short CV wording in the target language.
+- "at" is the preposition between a job title and employer (English "at").
+- "present" is the end-date word for a current role.
+- "starting" labels a future start date.
+- "expected" is the short abbreviation for an expected graduation/end date (English "exp.").
+- "attributesHeading" is the section heading above skills/languages/awards (English "Attributes").`;
+
+export const EXPERIENCE_MERGE_PROMPT = `You decide which biography experiences should appear as ONE resume entry.
+
+Rules:
+- Use only experience ids from the payload. Each merge needs 2 or more member_ids (3+ is allowed and often correct). An id appears in at most one merge.
+
+- Only merge items that can share ONE honest resume title. If the members cannot bear a single name — they need different role titles, project names, or skill names — do not merge them.
+
+Merge when:
+- Same employer, multiple promotions or roles: combine to show progression without repeating the company or baseline duties.
+- Several short-term, contract, or freelance gigs: group under one header such as freelance/contract work.
+- Identical or heavily overlapping routine duties: merge generic tasks; unique achievements can still be separate bullets on the combined entry.
+- Older early-career roles (about 10+ years ago): consolidate into one additional/early-career entry.
+- Similar small projects or one-off efforts: group rather than giving each its own resume line.
+- Repeat short activities of the same kind that would look like a stacked list of near-duplicates: hackathons, competitions, workshops, talks, weekend events, datathons, and similar. Different names or years are NOT a reason to keep them separate if they demonstrate the same kind of participation. One combined entry with a date span is the default. Keep a single event separate only when it has a uniquely major, distinct outcome (first place at a flagship contest, a product that shipped, press coverage) that the others do not share.
+
+Do NOT merge when:
+- The members cannot share one honest resume title.
+- The role change is a distinct technical or functional shift (e.g. Sales → Software Engineering at the same company) — keep them separate to show the transition.
+- Each contract or project has a major, distinct outcome (large revenue, major launch) that deserves its own line.
+- Different degree levels (Bachelor vs Master vs PhD), even at the same university and even in the same field.
+- Distinct degree programmes or diplomas that only share an institution.
+- Mixed source types: research stays separate from projects; education stays separate from work; events stay separate from jobs.
+- Distinct research topics and distinct substantial projects stay separate.
+- A conference is not the same kind as a hackathon; a marathon is not the same kind as a workshop. Same kind only.
+
+- Sports do not belong in this experience-merge step.
+- If nothing should be combined, return { "merges": [] }.
+- reason: one short sentence explaining why these ids are the same resume entry.`;
+
+export const ATTRIBUTE_MERGE_PROMPT = `You decide which biography attributes (skills, tools, languages, interests, awards, …) should be combined into one resume item.
+
+Rules:
+- Use only attribute ids from the payload. Each merge needs 2 or more member_ids (3+ is allowed). An id appears in at most one merge.
+- Do NOT merge when the items cannot share one honest name (e.g. Java and Python, AWS and OpenAPI, two unrelated job titles). Near-duplicates that are the same capability under slightly different wording may merge.
+- Merge near-duplicate names aggressively (e.g. "Mentorship" and "Technical Mentorship" → one item). Skills and tools that are the same capability may merge.
+- Do NOT merge unrelated skills. Do NOT merge languages with technical skills. Do NOT merge interests with professional skills. Do NOT merge awards with skills.
+- Keep different types separate except skills+tools.
+- If nothing should be combined, return { "merges": [] }.
+- reason: one short sentence explaining why these ids are the same attribute.`;
 
 export const SUMMARY_PROMPT = `You are a professional CV writer. Write a tailored professional summary for the candidate based on the job description and their background.
 
 Rules:
-- Return ONLY valid JSON: { "summary": "..." }
-- Write 3–5 lines max, third person implied.
+- Write exactly 3 sentences, 200–350 characters total, third person implied.
+- Sentence 1 — Professional identity: state the professional title, years of experience, and core area of expertise, using one strong introductory adjective.
+- Sentence 2 — Quantified achievement: the most impressive 1–2 career outcomes, with specific metrics, dollar amounts, or percentages.
+- Sentence 3 — Core value proposition: 2–3 hard skills and relevant tools aimed at this hiring company's needs.
 - Cut generic buzzwords — state the core substance only. Prefer metrics over adjectives.
 - Every claim must also appear in the experience content.
 - NEVER hallucinate numbers.
-- Write in output_language when provided.
-- Do NOT output markdown or explanation outside the JSON.`;
+- Write in output_language when provided.`;

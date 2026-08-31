@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { logRouteError } from "@/lib/api/log-error";
-import { callLlm, extractJsonFromResponse } from "@/lib/llm/server";
+import { callLlm, extractJsonFromResponse, llmDebugPayload } from "@/lib/llm/server";
 import { BIOGRAPHY_MAPPING_PROMPT } from "@/lib/llm/prompts";
 import { biographyMappingResponseSchema } from "@/lib/llm/schemas";
 import { validateWithSchema } from "@/lib/validation";
@@ -20,21 +20,23 @@ export async function POST(request: Request) {
       );
     }
 
-    const llmResponse = await callLlm({
+    const llmRequest = {
       messages: [
-        { role: "system", content: BIOGRAPHY_MAPPING_PROMPT },
+        { role: "system" as const, content: BIOGRAPHY_MAPPING_PROMPT },
         {
-          role: "user",
+          role: "user" as const,
           content: `Map this source JSON to the biography schema. Output ONLY the mapping object.\n\n${JSON.stringify(sourceJson, null, 2)}`,
         },
       ],
-      responseFormat: "json_object",
+      responseFormat: "json_object" as const,
       responseJsonSchema: biographyMappingResponseSchema as unknown as Record<
         string,
         unknown
       >,
       temperature: 0,
-    });
+    };
+
+    const llmResponse = await callLlm(llmRequest);
 
     const parsed = extractJsonFromResponse(llmResponse.content);
     const validation = validateWithSchema<BiographyKeyMapping>(
@@ -53,6 +55,7 @@ export async function POST(request: Request) {
           error: `Invalid mapping from LLM: ${validation.errorMessage}`,
           validationErrors: validation.errorItems,
           raw: llmResponse.content,
+          debug: llmDebugPayload(llmRequest, llmResponse),
         },
         { status: 422 },
       );
@@ -60,7 +63,7 @@ export async function POST(request: Request) {
 
     return NextResponse.json({
       mapping: validation.data,
-      model: llmResponse.model,
+      debug: llmDebugPayload(llmRequest, llmResponse),
     });
   } catch (error) {
     const message = logRouteError(ROUTE, error);

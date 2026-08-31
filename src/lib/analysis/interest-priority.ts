@@ -87,17 +87,28 @@ export function applyInterestPriority(
       return {
         ...item,
         relevance_score: Math.min(item.relevance_score, DUPLICATE_INTEREST_CAP),
+        score_note:
+          "Importance capped because this interest already appears in work, education, or skills.",
       };
     }
 
     distinctIds.add(item.id);
+    const interestLabel =
+      analysis.attribute_categories.find((entry) =>
+        /interest/i.test(entry.label || entry.id),
+      )?.label || INTEREST_CATEGORY_LABEL;
     return {
       ...item,
-      category:
-        analysis.attribute_categories.find((entry) =>
-          /interest/i.test(entry.label || entry.id),
-        )?.label || INTEREST_CATEGORY_LABEL,
+      category: interestLabel,
+      categories: [
+        interestLabel,
+        ...(item.categories ?? []).filter((entry) => entry !== interestLabel),
+      ],
       relevance_score: Math.max(item.relevance_score, DISTINCT_INTEREST_FLOOR),
+      score_note:
+        item.relevance_score < DISTINCT_INTEREST_FLOOR
+          ? "Importance raised so this distinctive interest can appear on the resume."
+          : item.score_note,
     };
   });
 

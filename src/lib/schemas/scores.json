@@ -1,0 +1,88 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ScoreResponse",
+  "type": "object",
+  "properties": {
+    "experiences": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/ScoredExperience" }
+    },
+    "attributes": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/ScoredAttribute" }
+    }
+  },
+  "required": ["experiences", "attributes"],
+  "additionalProperties": false,
+  "definitions": {
+    "DualScore": {
+      "type": "object",
+      "properties": {
+        "relevance": { "type": "integer", "minimum": 0, "maximum": 10 },
+        "relevance_reason": { "type": "string" },
+        "impact": { "type": "integer", "minimum": 0, "maximum": 10 },
+        "impact_reason": { "type": "string" },
+        "uniqueness": { "type": "integer", "minimum": 0, "maximum": 10 },
+        "uniqueness_reason": { "type": "string" }
+      },
+      "required": [
+        "relevance",
+        "relevance_reason",
+        "impact",
+        "impact_reason",
+        "uniqueness",
+        "uniqueness_reason"
+      ],
+      "additionalProperties": false
+    },
+    "ScoredExperience": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "relevance": { "type": "integer", "minimum": 0, "maximum": 10 },
+        "relevance_reason": { "type": "string" },
+        "impact": { "type": "integer", "minimum": 0, "maximum": 10 },
+        "impact_reason": { "type": "string" },
+        "uniqueness": { "type": "integer", "minimum": 0, "maximum": 10 },
+        "uniqueness_reason": { "type": "string" },
+        "bullets": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/DualScore" }
+        }
+      },
+      "required": [
+        "id",
+        "relevance",
+        "relevance_reason",
+        "impact",
+        "impact_reason",
+        "uniqueness",
+        "uniqueness_reason",
+        "bullets"
+      ],
+      "additionalProperties": false
+    },
+    "ScoredAttribute": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "relevance": { "type": "integer", "minimum": 0, "maximum": 10 },
+        "relevance_reason": { "type": "string" },
+        "impact": { "type": "integer", "minimum": 0, "maximum": 10 },
+        "impact_reason": { "type": "string" },
+        "uniqueness": { "type": "integer", "minimum": 0, "maximum": 10 },
+        "uniqueness_reason": { "type": "string" }
+      },
+      "required": [
+        "id",
+        "relevance",
+        "relevance_reason",
+        "impact",
+        "impact_reason",
+        "uniqueness",
+        "uniqueness_reason"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

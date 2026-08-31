@@ -1,62 +1,132 @@
 /** JSON schemas for Gemini structured output (responseJsonSchema). */
 
+const dualScoreProperties = {
+  relevance: { type: "integer", minimum: 0, maximum: 10 },
+  relevance_reason: { type: "string" },
+  impact: { type: "integer", minimum: 0, maximum: 10 },
+  impact_reason: { type: "string" },
+  uniqueness: { type: "integer", minimum: 0, maximum: 10 },
+  uniqueness_reason: { type: "string" },
+} as const;
+
 export const relevanceResponseSchema = {
   type: "object",
   properties: {
-    experience_categories: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: {
-          label: { type: "string" },
-          order: { type: "integer", minimum: 1, maximum: 20 },
-          reason: { type: "string" },
-        },
-        required: ["label", "order", "reason"],
-        additionalProperties: false,
-      },
-    },
-    attribute_categories: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: {
-          label: { type: "string" },
-          order: { type: "integer", minimum: 1, maximum: 20 },
-          reason: { type: "string" },
-        },
-        required: ["label", "order", "reason"],
-        additionalProperties: false,
-      },
-    },
     experience_analysis: {
       type: "array",
       items: {
         type: "object",
         properties: {
-          category: { type: "string" },
           id: { type: "string" },
-          relevance_score: { type: "integer", minimum: 0, maximum: 100 },
-          reason: { type: "string" },
+          category: { type: "string" },
+          title: { type: "string" },
+          organization: { type: "string" },
+          location: { type: "string" },
           bullets: {
             type: "array",
-            minItems: 3,
+            minItems: 5,
+            maxItems: 5,
             items: {
               type: "object",
               properties: {
-                topic: { type: "string" },
-                importance: { type: "integer", minimum: 0, maximum: 100 },
+                text: { type: "string" },
               },
-              required: ["topic", "importance"],
+              required: ["text"],
               additionalProperties: false,
             },
           },
         },
-        required: ["category", "id", "relevance_score", "reason", "bullets"],
+        required: ["id", "category", "title", "bullets"],
         additionalProperties: false,
       },
     },
-    experience_merges: {
+    attribute_analysis: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          category: { type: "string" },
+        },
+        required: ["id", "category"],
+        additionalProperties: false,
+      },
+    },
+    summary: { type: "string" },
+  },
+  required: ["experience_analysis", "attribute_analysis", "summary"],
+  additionalProperties: false,
+} as const;
+
+export const scoreResponseSchema = {
+  type: "object",
+  properties: {
+    experiences: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          ...dualScoreProperties,
+          bullets: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: dualScoreProperties,
+              required: [
+                "relevance",
+                "relevance_reason",
+                "impact",
+                "impact_reason",
+                "uniqueness",
+                "uniqueness_reason",
+              ],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: [
+          "id",
+          "relevance",
+          "relevance_reason",
+          "impact",
+          "impact_reason",
+          "uniqueness",
+          "uniqueness_reason",
+          "bullets",
+        ],
+        additionalProperties: false,
+      },
+    },
+    attributes: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          ...dualScoreProperties,
+        },
+        required: [
+          "id",
+          "relevance",
+          "relevance_reason",
+          "impact",
+          "impact_reason",
+          "uniqueness",
+          "uniqueness_reason",
+        ],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ["experiences", "attributes"],
+  additionalProperties: false,
+} as const;
+
+export const mergeProposalResponseSchema = {
+  type: "object",
+  properties: {
+    merges: {
       type: "array",
       items: {
         type: "object",
@@ -66,57 +136,14 @@ export const relevanceResponseSchema = {
             minItems: 2,
             items: { type: "string" },
           },
-          category: { type: "string" },
-          relevance_score: { type: "integer", minimum: 0, maximum: 100 },
           reason: { type: "string" },
-          bullets: {
-            type: "array",
-            minItems: 3,
-            items: {
-              type: "object",
-              properties: {
-                topic: { type: "string" },
-                importance: { type: "integer", minimum: 0, maximum: 100 },
-              },
-              required: ["topic", "importance"],
-              additionalProperties: false,
-            },
-          },
         },
-        required: [
-          "member_ids",
-          "category",
-          "relevance_score",
-          "reason",
-          "bullets",
-        ],
+        required: ["member_ids", "reason"],
         additionalProperties: false,
       },
     },
-    attribute_analysis: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: {
-          category: { type: "string" },
-          id: { type: "string" },
-          relevance_score: { type: "integer", minimum: 0, maximum: 100 },
-          reason: { type: "string" },
-        },
-        required: ["category", "id", "relevance_score", "reason"],
-        additionalProperties: false,
-      },
-    },
-    summary_importance: { type: "integer", minimum: 0, maximum: 100 },
   },
-  required: [
-    "experience_categories",
-    "attribute_categories",
-    "experience_analysis",
-    "attribute_analysis",
-    "experience_merges",
-    "summary_importance",
-  ],
+  required: ["merges"],
   additionalProperties: false,
 } as const;
 
@@ -157,16 +184,16 @@ export const batchedCvTextResponseSchema = {
         type: "object",
         properties: {
           id: { type: "string" },
-          summary: { type: "string" },
           bullets: {
             type: "array",
+            minItems: 5,
+            maxItems: 5,
             items: {
               type: "object",
               properties: {
-                id: { type: "string" },
                 text: { type: "string" },
               },
-              required: ["id", "text"],
+              required: ["text"],
               additionalProperties: false,
             },
           },
@@ -174,35 +201,25 @@ export const batchedCvTextResponseSchema = {
           organization: { type: "string" },
           location: { type: "string" },
         },
-        required: ["id", "summary", "bullets"],
+        required: ["id", "title", "bullets"],
         additionalProperties: false,
       },
-    },
-    attributes: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: {
-          id: { type: "string" },
-          title: { type: "string" },
-        },
-        required: ["id", "title"],
-        additionalProperties: false,
-      },
-    },
-    ui_labels: {
-      type: "object",
-      properties: {
-        at: { type: "string" },
-        present: { type: "string" },
-        starting: { type: "string" },
-        expected: { type: "string" },
-      },
-      required: ["at", "present", "starting", "expected"],
-      additionalProperties: false,
     },
   },
-  required: ["summary", "experiences", "attributes", "ui_labels"],
+  required: ["summary", "experiences"],
+  additionalProperties: false,
+} as const;
+
+export const uiLabelsResponseSchema = {
+  type: "object",
+  properties: {
+    at: { type: "string" },
+    present: { type: "string" },
+    starting: { type: "string" },
+    expected: { type: "string" },
+    attributesHeading: { type: "string" },
+  },
+  required: ["at", "present", "starting", "expected", "attributesHeading"],
   additionalProperties: false,
 } as const;
 

@@ -1,16 +1,17 @@
-import { v4 as uuidv4 } from "uuid";
-
 import {
   getExperienceBulletCount,
   getExperienceImportance,
   normalizeBullets,
 } from "@/lib/analysis/experience-score";
+import { formatDualScoreReason } from "@/lib/analysis/dual-score";
+import { getExperiences } from "@/lib/biography/flat";
 import {
   getExperienceDisplayName,
   getExperienceItemById,
 } from "@/lib/biography/lookup";
 import type {
   Biography,
+  BiographyExperience,
   ExperienceAnalysisItem,
   ExperienceBulletCandidate,
   ExperienceMergeGroup,
@@ -50,6 +51,7 @@ const NON_HACKATHON_EVENT_FAMILIES = new Set([
   "shadow",
   "conference",
   "workshop",
+  "competition",
 ]);
 
 function experienceSourceType(
@@ -58,6 +60,29 @@ function experienceSourceType(
 ): string {
   const source = getExperienceItemById(biography, item.category, item.id);
   return String(source?.type ?? item.category ?? "").toLowerCase();
+}
+
+function eventKindBucket(sourceType: string): string {
+  const type = sourceType.toLowerCase();
+  return type === "extracurriculars" ? "events" : type;
+}
+
+/**
+ * Short same-kind activities (hackathons, unnamed weekend events, …) share one
+ * cluster so they become a single resume line. Distinct kinds (conference,
+ * workshop, race, MUN) stay in their own family.
+ */
+function shortActivitySimilarityKey(
+  sourceType: string,
+  blob: string,
+): string | null {
+  const bucket = eventKindBucket(sourceType);
+  if (bucket !== "events") return null;
+  const family = detectFamily(blob, EVENT_FAMILY_PATTERNS);
+  if (family && NON_HACKATHON_EVENT_FAMILIES.has(family)) {
+    return `similar|events|${family}`;
+  }
+  return "similar|events|repeat-kind";
 }
 
 function detectFamily(
@@ -101,16 +126,11 @@ export function getExperienceSimilarityKey(
   const blob = `${title} ${sourceType} ${organization} ${String(source.project_type ?? "")}`;
 
   if (sourceType === "events" || sourceType === "extracurriculars") {
-    const family = detectFamily(blob, EVENT_FAMILY_PATTERNS);
-    if (family && NON_HACKATHON_EVENT_FAMILIES.has(family)) {
-      return `similar|${sourceType}|${family}`;
-    }
-    if (family) return `similar|${sourceType}|${family}`;
-    return `similar|${sourceType}|hackathon-cluster`;
+    return shortActivitySimilarityKey(sourceType, blob);
   }
 
-  if (sourceType === "sports") {
-    return "similar|sports|all";
+  if (sourceType === "education") {
+    return null;
   }
 
   if (sourceType === "work" || sourceType === "volunteer") {
@@ -127,20 +147,21 @@ export function getExperienceSimilarityKey(
     if (organization) {
       return `similar|${sourceType}|org|${normalizeMergeKey(organization)}`;
     }
+    return null;
   }
 
   if (sourceType === "research") {
     const family = detectFamily(blob, ROLE_FAMILY_PATTERNS);
-    return `similar|research|${family ?? "all"}`;
+    if (organization && family) {
+      return `similar|research|${normalizeMergeKey(organization)}|${family}`;
+    }
+    return null;
   }
 
   if (sourceType === "projects") {
     const family = detectFamily(blob, EVENT_FAMILY_PATTERNS);
     if (family) return `similar|projects|${family}`;
-  }
-
-  if (organization) {
-    return `similar|${sourceType}|org|${normalizeMergeKey(organization)}`;
+    return null;
   }
 
   return null;
@@ -173,7 +194,6 @@ function shouldSuggestMerge(
       (type) =>
         type === "events" ||
         type === "extracurriculars" ||
-        type === "sports" ||
         type === "research",
     )
   ) {
@@ -193,11 +213,13 @@ function shouldSuggestMerge(
 export function suggestMergeGroupsForCategory(
   biography: Biography,
   analysis: HighLevelAnalysis,
-  category: string,
+  category?: string,
 ): string[][] {
   const mergedIds = getMemberIdsInMerges(analysis);
   const items = analysis.experience_analysis.filter(
-    (item) => item.category === category && !mergedIds.has(item.id),
+    (item) =>
+      !mergedIds.has(item.id) &&
+      (category == null || item.category === category),
   );
 
   const byKey = new Map<string, string[]>();
@@ -359,14 +381,379 @@ export function getUnitCvId(unit: CvExperienceUnit): string {
   return unit.type === "single" ? unit.item.id : unit.group.id;
 }
 
+export const MANUAL_MERGE_REASON = "Combined manually in the editor.";
+export const MERGED_MEMBER_REASON = "Member of a combined entry.";
+
+export function mergeIdForMembers(memberIds: string[]): string {
+  return `merge:${[...memberIds].filter(Boolean).sort().join("+")}`;
+}
+
+const DEGREE_LEVEL_PATTERNS: { level: string; pattern: RegExp }[] = [
+  { level: "bachelor", pattern: /\b(bsc|b\.sc|ba\b|b\.a\.|bachelor|undergraduate|undergrad)\b/i },
+  { level: "master", pattern: /\b(msc|m\.sc|ms\b|ma\b|m\.a\.|meng|m\.eng|master)\b/i },
+  { level: "phd", pattern: /\b(phd|ph\.d|dphil|doctorate|doctoral)\b/i },
+  { level: "associate", pattern: /\b(associate degree|associate's)\b/i },
+  { level: "secondary", pattern: /\b(high school|secondary|vwo|havo|atheneum|gymnasium)\b/i },
+];
+
+export function educationDegreeLevel(
+  item: BiographyExperience | Record<string, unknown>,
+): string | null {
+  const blob = [
+    item.title,
+    (item as BiographyExperience).degree,
+    (item as BiographyExperience).area,
+    item.position,
+    item.role,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  for (const entry of DEGREE_LEVEL_PATTERNS) {
+    if (entry.pattern.test(blob)) return entry.level;
+  }
+  return null;
+}
+
+function compatibleExperienceTypes(a: string, b: string): boolean {
+  const norm = (type: string) =>
+    type.toLowerCase() === "extracurriculars" ? "events" : type.toLowerCase();
+  return norm(a) === norm(b);
+}
+
+export function isSafeExperienceMerge(
+  biography: Biography,
+  memberIds: string[],
+): boolean {
+  const unique = [...new Set(memberIds.filter(Boolean))];
+  if (unique.length < 2) return false;
+
+  const items = unique
+    .map((id) => getExperiences(biography).find((item) => item.id === id))
+    .filter((item): item is BiographyExperience => item != null);
+  if (items.length !== unique.length) return false;
+
+  const types = items.map((item) => String(item.type ?? ""));
+  if (types.some((type, index) => !compatibleExperienceTypes(type, types[0]))) {
+    return false;
+  }
+
+  const levels = new Set(
+    items.map((item) => educationDegreeLevel(item)).filter(Boolean),
+  );
+  if (levels.size > 1) return false;
+
+  if (types.every((type) => type.toLowerCase() === "education")) {
+    const firstKey = biographyMergeKey(items[0]);
+    if (!items.every((item) => biographyMergeKey(item) === firstKey)) {
+      return false;
+    }
+    const degrees = items
+      .map((item) => normalizeMergeKey(String(item.degree ?? "")))
+      .filter(Boolean);
+    if (new Set(degrees).size > 1) return false;
+    const startYears = items
+      .map((item) => String(item.start_date ?? "").slice(0, 4))
+      .filter((year) => /^\d{4}$/.test(year));
+    if (new Set(startYears).size > 1) return false;
+  }
+
+  return true;
+}
+
+export function sanitizeProposedExperienceMerges(
+  biography: Biography,
+  proposed: { member_ids?: string[]; reason?: string }[] | undefined,
+): ExperienceMergeGroup[] {
+  const used = new Set<string>();
+  const groups: ExperienceMergeGroup[] = [];
+
+  for (const entry of proposed ?? []) {
+    const memberIds = [...new Set((entry.member_ids ?? []).filter(Boolean))];
+    if (memberIds.some((id) => used.has(id))) continue;
+    if (!isSafeExperienceMerge(biography, memberIds)) continue;
+    const first = getExperiences(biography).find(
+      (item) => item.id === memberIds[0],
+    );
+    groups.push({
+      id: mergeIdForMembers(memberIds),
+      category: first?.type || "experience",
+      member_ids: memberIds,
+      reason: String(entry.reason ?? "").trim() || mergeReasonFromKey(""),
+    });
+    for (const id of memberIds) used.add(id);
+  }
+
+  return groups;
+}
+
+/**
+ * LLM merges plus same-kind clusters from the biography (hackathons, etc.).
+ * Extends an LLM group with leftover members from the matching code cluster
+ * when that is still a safe merge.
+ */
+export function finalizeProposedExperienceMerges(
+  biography: Biography,
+  proposed: { member_ids?: string[]; reason?: string }[] | undefined,
+): ExperienceMergeGroup[] {
+  const fromLlm = sanitizeProposedExperienceMerges(biography, proposed);
+  const used = new Set(fromLlm.flatMap((group) => group.member_ids));
+  const fromCode = proposeBiographyMerges(biography);
+
+  const extended = fromLlm.map((group) => {
+    const match = fromCode.find((code) =>
+      code.member_ids.some((id) => group.member_ids.includes(id)),
+    );
+    if (!match) return group;
+    const extra = match.member_ids.filter((id) => !used.has(id));
+    if (extra.length === 0) return group;
+    const combined = [...group.member_ids, ...extra];
+    if (!isSafeExperienceMerge(biography, combined)) return group;
+    for (const id of extra) used.add(id);
+    return {
+      ...group,
+      id: mergeIdForMembers(combined),
+      member_ids: combined,
+    };
+  });
+
+  const leftovers = fromCode
+    .map((group) => ({
+      ...group,
+      member_ids: group.member_ids.filter((id) => !used.has(id)),
+    }))
+    .filter((group) => group.member_ids.length >= 2)
+    .map((group) => ({
+      ...group,
+      id: mergeIdForMembers(group.member_ids),
+    }));
+
+  return [...extended, ...leftovers];
+}
+
+export function mergeReasonFromKey(key: string): string {
+  if (key.startsWith("exact|")) return "Same title and organization.";
+  if (key.includes("hackathon") || key.includes("competition") || key.includes("repeat-kind")) {
+    return "Similar short events of the same kind.";
+  }
+  if (key.includes("|sports|")) return "Related sports activities.";
+  if (
+    key.includes("|conference|") ||
+    key.includes("|workshop|") ||
+    key.includes("|running|") ||
+    key.includes("|mun|") ||
+    key.includes("|shadow|")
+  ) {
+    return "Similar events of the same type.";
+  }
+  if (key.includes("|org|")) {
+    return "Repeat roles at the same organization.";
+  }
+  if (key.includes("|role|")) {
+    return "Similar roles combined into one resume entry.";
+  }
+  if (key.includes("|research|")) return "Related research work.";
+  if (key.includes("|projects|")) {
+    return "Similar projects combined into one resume entry.";
+  }
+  return "Similar experiences combined into one resume entry.";
+}
+
+function biographyMergeKey(item: BiographyExperience): string {
+  const title = getExperienceDisplayName(
+    item as unknown as Record<string, unknown>,
+    item.type,
+  );
+  const organization = String(item.organization ?? item.title ?? "");
+  return `exact|${normalizeMergeKey(title)}|${normalizeMergeKey(organization)}`;
+}
+
+function biographySimilarityKey(item: BiographyExperience): string | null {
+  const title = String(item.title ?? item.position ?? item.role ?? "");
+  const organization = String(item.organization ?? "");
+  const sourceType = String(item.type ?? "").toLowerCase();
+  const blob = `${title} ${sourceType} ${organization} ${String(item.project_type ?? "")}`;
+
+  if (sourceType === "events" || sourceType === "extracurriculars") {
+    return shortActivitySimilarityKey(sourceType, blob);
+  }
+
+  if (sourceType === "education") return null;
+
+  if (sourceType === "work" || sourceType === "volunteer") {
+    const roleFamily = detectFamily(
+      `${title} ${String(item.position ?? "")} ${String(item.role ?? "")}`,
+      ROLE_FAMILY_PATTERNS,
+    );
+    if (organization && roleFamily) {
+      return `similar|${sourceType}|${normalizeMergeKey(organization)}|${roleFamily}`;
+    }
+    if (roleFamily) return `similar|${sourceType}|role|${roleFamily}`;
+    if (organization) {
+      return `similar|${sourceType}|org|${normalizeMergeKey(organization)}`;
+    }
+    return null;
+  }
+
+  if (sourceType === "research") {
+    const family = detectFamily(blob, ROLE_FAMILY_PATTERNS);
+    if (organization && family) {
+      return `similar|research|${normalizeMergeKey(organization)}|${family}`;
+    }
+    return null;
+  }
+
+  if (sourceType === "projects") {
+    const family = detectFamily(blob, EVENT_FAMILY_PATTERNS);
+    if (family) return `similar|projects|${family}`;
+    return null;
+  }
+
+  return null;
+}
+
+function disjointMemberGroups(groups: string[][]): string[][] {
+  const sorted = [...groups].sort((a, b) => b.length - a.length);
+  const used = new Set<string>();
+  const disjoint: string[][] = [];
+  for (const memberIds of sorted) {
+    const free = memberIds.filter((id) => !used.has(id));
+    if (free.length < 2) continue;
+    disjoint.push(free);
+    for (const id of free) used.add(id);
+  }
+  return disjoint;
+}
+
+/** Combine similar biography experiences before AI analysis. */
+export function proposeBiographyMerges(
+  biography: Biography,
+): ExperienceMergeGroup[] {
+  const items = getExperiences(biography).filter((item) => item.id);
+  const byKey = new Map<string, string[]>();
+
+  const add = (key: string, id: string) => {
+    const list = byKey.get(key) ?? [];
+    if (!list.includes(id)) list.push(id);
+    byKey.set(key, list);
+  };
+
+  for (const item of items) {
+    add(biographyMergeKey(item), item.id!);
+    const similar = biographySimilarityKey(item);
+    if (similar) add(similar, item.id!);
+  }
+
+  const groups: { memberIds: string[]; reason: string }[] = [];
+  for (const [key, memberIds] of byKey.entries()) {
+    if (memberIds.length < 2) continue;
+    groups.push({ memberIds, reason: mergeReasonFromKey(key) });
+  }
+
+  return disjointMemberGroups(groups.map((group) => group.memberIds))
+    .filter((memberIds) => isSafeExperienceMerge(biography, memberIds))
+    .map((memberIds) => {
+      const match = groups.find((group) =>
+        memberIds.every((id) => group.memberIds.includes(id)),
+      );
+      const first = items.find((item) => item.id === memberIds[0]);
+      return {
+        id: mergeIdForMembers(memberIds),
+        category: first?.type || "experience",
+        member_ids: memberIds,
+        reason: match?.reason ?? mergeReasonFromKey(""),
+      };
+    });
+}
+
+/**
+ * Map analyze results for pre-merged ids onto merge groups, and keep
+ * member rows (without their own bullets) for the editor.
+ */
+export function applyPrecomputedMerges(
+  biography: Biography,
+  analysis: HighLevelAnalysis,
+  merges: ExperienceMergeGroup[],
+): HighLevelAnalysis {
+  if (merges.length === 0) {
+    return { ...analysis, experience_merges: analysis.experience_merges ?? [] };
+  }
+
+  const knownIds = new Set(
+    getExperiences(biography)
+      .map((item) => item.id)
+      .filter((id): id is string => Boolean(id)),
+  );
+  const mergeIds = new Set(merges.map((group) => group.id));
+  const byId = new Map(
+    analysis.experience_analysis.map((item) => [item.id, item]),
+  );
+
+  const nextMerges = merges.map((group) => {
+    const scored = byId.get(group.id);
+    return {
+      ...group,
+      category: scored?.category ?? group.category,
+      categories: scored?.categories ?? group.categories,
+      relevance_score: scored?.relevance_score ?? group.relevance_score,
+      relevance: scored?.relevance ?? group.relevance,
+      relevance_reason: scored?.relevance_reason ?? group.relevance_reason,
+      impact: scored?.impact ?? group.impact,
+      impact_reason: scored?.impact_reason ?? group.impact_reason,
+      bullets: scored?.bullets ?? group.bullets,
+      score_reason:
+        formatDualScoreReason(scored ?? group) ||
+        scored?.reason ||
+        group.score_reason,
+      reason: group.reason || mergeReasonFromKey(""),
+    };
+  });
+
+  let experience_analysis = analysis.experience_analysis.filter(
+    (item) => knownIds.has(item.id) && !mergeIds.has(item.id),
+  );
+
+  for (const group of nextMerges) {
+    for (const memberId of group.member_ids) {
+      const existing = experience_analysis.find((item) => item.id === memberId);
+      const nextItem: ExperienceAnalysisItem = {
+        id: memberId,
+        category: group.category ?? existing?.category ?? "experience",
+        categories: group.categories ??
+          existing?.categories ?? [
+            group.category ?? existing?.category ?? "experience",
+          ],
+        relevance_score:
+          group.relevance_score ?? existing?.relevance_score ?? 0,
+        reason: MERGED_MEMBER_REASON,
+        bullets: [],
+      };
+      if (existing) {
+        experience_analysis = experience_analysis.map((item) =>
+          item.id === memberId ? nextItem : item,
+        );
+      } else {
+        experience_analysis.push(nextItem);
+      }
+    }
+  }
+
+  return {
+    ...analysis,
+    experience_analysis,
+    experience_merges: nextMerges,
+  };
+}
+
 export function createMergeGroup(
   category: string,
   memberIds: string[],
+  reason = MANUAL_MERGE_REASON,
 ): ExperienceMergeGroup {
   return {
-    id: `merge-${uuidv4()}`,
+    id: mergeIdForMembers(memberIds),
     category,
     member_ids: memberIds,
+    reason,
   };
 }
 
@@ -396,7 +783,6 @@ export function addMergeGroup(
     .filter((item): item is ExperienceAnalysisItem => item != null);
 
   if (members.length < 2) return analysis;
-  if (!members.every((item) => item.category === category)) return analysis;
 
   let next = analysis;
   for (const memberId of memberIds) {
@@ -404,7 +790,7 @@ export function addMergeGroup(
   }
 
   const group: ExperienceMergeGroup = {
-    ...createMergeGroup(category, memberIds),
+    ...createMergeGroup(category, memberIds, MANUAL_MERGE_REASON),
     relevance_score: Math.max(...members.map(getExperienceImportance)),
     bullets: members.flatMap((item) => normalizeBullets(item.bullets)),
   };
@@ -430,7 +816,12 @@ export function removeMergeGroup(
 export function updateMergeGroup(
   analysis: HighLevelAnalysis,
   groupId: string,
-  update: Partial<Pick<ExperienceMergeGroup, "relevance_score" | "bullets">>,
+  update: Partial<
+    Pick<
+      ExperienceMergeGroup,
+      "relevance_score" | "bullets" | "reason" | "score_reason"
+    >
+  >,
 ): HighLevelAnalysis {
   return {
     ...analysis,
@@ -440,23 +831,18 @@ export function updateMergeGroup(
   };
 }
 
-/** Auto-apply all code-detected merge suggestions (e.g. before generate-cv). */
+/** Auto-apply all code-detected merge suggestions, including across AI sections. */
 export function applyAllSuggestedMerges(
   biography: Biography,
   analysis: HighLevelAnalysis,
 ): HighLevelAnalysis {
   let next = analysis;
-  const categories = new Set(
-    next.experience_analysis.map((item) => item.category),
-  );
-  for (const category of categories) {
-    for (const memberIds of suggestMergeGroupsForCategory(
-      biography,
-      next,
-      category,
-    )) {
-      next = addMergeGroup(next, category, memberIds);
-    }
+  for (const memberIds of suggestMergeGroupsForCategory(biography, next)) {
+    const first = next.experience_analysis.find(
+      (item) => item.id === memberIds[0],
+    );
+    if (!first) continue;
+    next = addMergeGroup(next, first.category, memberIds);
   }
   return next;
 }

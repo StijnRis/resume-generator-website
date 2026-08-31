@@ -1,4 +1,4 @@
-import { ensureSkillsFromDocument } from "@/lib/biography/harvest-skills";
+import { collectBiographyAttributes } from "@/lib/biography/harvest-skills";
 import type {
   Biography,
   BiographyAttribute,
@@ -137,7 +137,6 @@ const EXPERIENCE_SOURCE_KEYS = [
   "research",
   "projects",
   "experience",
-  "sports",
 ] as const;
 
 const ATTRIBUTE_SOURCE_KEYS = [
@@ -149,6 +148,7 @@ const ATTRIBUTE_SOURCE_KEYS = [
   "publications",
   "references",
   "languages",
+  "sports",
 ] as const;
 
 export function isRecognizedBiographyShape(data: unknown): boolean {
@@ -167,7 +167,7 @@ export function isRecognizedBiographyShape(data: unknown): boolean {
 /**
  * Parse upload JSON into flat experiences/attributes.
  * Each item keeps `type` = the original JSON key it was found under.
- * Does not remap source buckets (e.g. sports stays sports).
+ * Sports from the source JSON are stored as attributes, not experiences.
  */
 export function normalizeUploadedBiography(raw: unknown): Biography {
   const data = raw as RawRecord;
@@ -206,15 +206,6 @@ export function normalizeUploadedBiography(raw: unknown): Biography {
             return normalizeExperienceFields(item, {
               title: str(item.role, str(item.title, str(item.organization))),
             });
-          }
-          if (key === "sports") {
-            return normalizeExperienceFields(
-              {
-                ...item,
-                organization: str(item.organization, "Sports"),
-              },
-              { title: str(item.title) },
-            );
           }
           if (key === "research") {
             return normalizeExperienceFields(
@@ -325,6 +316,20 @@ export function normalizeUploadedBiography(raw: unknown): Biography {
         );
         continue;
       }
+      if (key === "sports") {
+        attributes.push(
+          ...attributesFromKey(data, "sports", (item) => ({
+            id: item.id != null ? str(item.id) : undefined,
+            name: str(item.name, str(item.title, str(item.organization, "Sport"))),
+            title: item.title != null ? str(item.title) : undefined,
+            summary: (item.summary as string | null | undefined) ?? null,
+            highlights: Array.isArray(item.highlights)
+              ? item.highlights.map(String)
+              : undefined,
+          })),
+        );
+        continue;
+      }
       attributes.push(...attributesFromKey(data, key));
     }
   }
@@ -351,5 +356,5 @@ export function normalizeUploadedBiography(raw: unknown): Biography {
     attributes,
   };
 
-  return ensureSkillsFromDocument(normalized);
+  return collectBiographyAttributes(normalized);
 }

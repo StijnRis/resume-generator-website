@@ -1,110 +1,54 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "HighLevelAnalysis",
+  "title": "GenerateAnalysisResponse",
   "type": "object",
   "properties": {
-    "experience_categories": {
-      "type": "array",
-      "items": { "$ref": "#/definitions/DynamicCategoryDefinition" }
-    },
-    "attribute_categories": {
-      "type": "array",
-      "items": { "$ref": "#/definitions/DynamicCategoryDefinition" }
-    },
     "experience_analysis": {
       "type": "array",
-      "items": { "$ref": "#/definitions/ExperienceAnalysisItem" }
+      "items": { "$ref": "#/definitions/GeneratedExperienceItem" }
     },
     "attribute_analysis": {
       "type": "array",
-      "items": { "$ref": "#/definitions/AttributeAnalysisItem" }
+      "items": { "$ref": "#/definitions/GeneratedAttributeItem" }
     },
-    "experience_merges": {
-      "type": "array",
-      "items": { "$ref": "#/definitions/ExperienceMergeGroup" }
-    },
-    "summary_importance": { "type": "integer", "minimum": 0, "maximum": 100 }
+    "summary": { "type": "string" }
   },
-  "required": [
-    "experience_categories",
-    "attribute_categories",
-    "experience_analysis",
-    "attribute_analysis",
-    "experience_merges",
-    "summary_importance"
-  ],
+  "required": ["experience_analysis", "attribute_analysis", "summary"],
   "additionalProperties": false,
   "definitions": {
-    "DynamicCategoryDefinition": {
+    "GeneratedBullet": {
       "type": "object",
       "properties": {
-        "label": { "type": "string" },
-        "order": { "type": "integer", "minimum": 1, "maximum": 20 },
-        "reason": { "type": "string" }
+        "text": { "type": "string" }
       },
-      "required": ["label", "order", "reason"],
+      "required": ["text"],
       "additionalProperties": false
     },
-    "ExperienceBulletCandidate": {
+    "GeneratedExperienceItem": {
       "type": "object",
       "properties": {
-        "topic": { "type": "string" },
-        "importance": { "type": "integer", "minimum": 0, "maximum": 100 }
-      },
-      "required": ["topic", "importance"],
-      "additionalProperties": false
-    },
-    "ExperienceAnalysisItem": {
-      "type": "object",
-      "properties": {
-        "category": { "type": "string" },
         "id": { "type": "string" },
-        "relevance_score": { "type": "integer", "minimum": 0, "maximum": 100 },
-        "reason": { "type": "string" },
+        "category": { "type": "string" },
+        "title": { "type": "string" },
+        "organization": { "type": "string" },
+        "location": { "type": "string" },
         "bullets": {
           "type": "array",
-          "minItems": 3,
-          "items": { "$ref": "#/definitions/ExperienceBulletCandidate" }
+          "minItems": 5,
+          "maxItems": 5,
+          "items": { "$ref": "#/definitions/GeneratedBullet" }
         }
       },
-      "required": ["category", "id", "relevance_score", "reason", "bullets"],
+      "required": ["id", "category", "title", "bullets"],
       "additionalProperties": false
     },
-    "AttributeAnalysisItem": {
+    "GeneratedAttributeItem": {
       "type": "object",
       "properties": {
-        "category": { "type": "string" },
         "id": { "type": "string" },
-        "relevance_score": { "type": "integer", "minimum": 0, "maximum": 100 },
-        "reason": { "type": "string" }
+        "category": { "type": "string" }
       },
-      "required": ["category", "id", "relevance_score", "reason"],
-      "additionalProperties": false
-    },
-    "ExperienceMergeGroup": {
-      "type": "object",
-      "properties": {
-        "member_ids": {
-          "type": "array",
-          "minItems": 2,
-          "items": { "type": "string" }
-        },
-        "category": { "type": "string" },
-        "relevance_score": { "type": "integer", "minimum": 0, "maximum": 100 },
-        "reason": { "type": "string" },
-        "bullets": {
-          "type": "array",
-          "minItems": 3,
-          "items": { "$ref": "#/definitions/ExperienceBulletCandidate" }
-        }
-      },
-      "required": [
-        "member_ids",
-        "category",
-        "relevance_score",
-        "reason",
-        "bullets"
-      ],
+      "required": ["id", "category"],
       "additionalProperties": false
     }
   }

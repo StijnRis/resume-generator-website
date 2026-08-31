@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+
+import { InfoTip } from "@/components/InfoTip";
 
 interface ScoreSliderProps {
   label: string;
@@ -32,9 +34,11 @@ export function ScoreSlider({
   commitOnRelease = false,
 }: ScoreSliderProps) {
   const [draftValue, setDraftValue] = useState(value);
+  const draftRef = useRef(value);
   const displayValue = commitOnRelease ? draftValue : value;
 
   useEffect(() => {
+    draftRef.current = value;
     setDraftValue(value);
   }, [value]);
 
@@ -43,6 +47,7 @@ export function ScoreSlider({
   };
 
   const handleChange = (nextValue: number) => {
+    draftRef.current = nextValue;
     if (commitOnRelease) {
       setDraftValue(nextValue);
       return;
@@ -51,10 +56,17 @@ export function ScoreSlider({
   };
 
   const handleRelease = () => {
-    if (commitOnRelease) commit(draftValue);
+    if (commitOnRelease) commit(draftRef.current);
   };
 
   const displayLabel = valueLabel ?? `${displayValue}/${max}`;
+
+  const scoreEl = (
+    <span className="inline-flex items-center gap-1 shrink-0">
+      <span className="text-sm font-semibold text-blue-600">{displayLabel}</span>
+      {reason ? <InfoTip text={reason} /> : null}
+    </span>
+  );
 
   const rangeInput = (
     <input
@@ -66,6 +78,7 @@ export function ScoreSlider({
       onChange={(e) => handleChange(parseInt(e.target.value, 10))}
       onMouseUp={handleRelease}
       onTouchEnd={handleRelease}
+      onPointerUp={handleRelease}
       onKeyUp={handleRelease}
       className={
         side || !compact
@@ -75,23 +88,14 @@ export function ScoreSlider({
     />
   );
 
-  const reasonEl = reason ? (
-    <p className="text-xs text-zinc-500 leading-snug whitespace-pre-wrap">
-      {reason}
-    </p>
-  ) : null;
-
   if (side) {
     return (
       <div className="space-y-0.5">
         <div className="flex items-center justify-between gap-2">
           <span className="text-sm text-zinc-600">{label}</span>
-          <span className="text-sm font-semibold text-blue-600 shrink-0">
-            {displayLabel}
-          </span>
+          {scoreEl}
         </div>
         {rangeInput}
-        {reasonEl}
       </div>
     );
   }
@@ -112,12 +116,9 @@ export function ScoreSlider({
               )}
             </div>
           </div>
-          <span className="text-sm font-semibold text-blue-600 shrink-0 min-w-[52px] text-right">
-            {displayLabel}
-          </span>
+          {scoreEl}
           {rangeInput}
         </div>
-        {reasonEl}
       </div>
     );
   }
@@ -126,10 +127,9 @@ export function ScoreSlider({
     <div className="space-y-1">
       <div className="flex items-center justify-between">
         <span className="text-sm font-medium text-zinc-700">{label}</span>
-        <span className="text-sm font-bold text-blue-600">{displayLabel}</span>
+        {scoreEl}
       </div>
       {rangeInput}
-      {reasonEl}
     </div>
   );
 }

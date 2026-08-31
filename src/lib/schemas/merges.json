@@ -1,0 +1,25 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "MergeProposalResponse",
+  "type": "object",
+  "properties": {
+    "merges": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "member_ids": {
+            "type": "array",
+            "minItems": 2,
+            "items": { "type": "string" }
+          },
+          "reason": { "type": "string" }
+        },
+        "required": ["member_ids", "reason"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["merges"],
+  "additionalProperties": false
+}

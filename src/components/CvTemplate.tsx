@@ -1,6 +1,10 @@
 "use client";
 
 import {
+  CV_BODY_FONT_SIZE_PT,
+  CV_DISABLE_LIGATURES_STYLE,
+  CV_FONT_FAMILY,
+  CV_LINE_HEIGHT,
   CV_PAGE_HEIGHT_MM,
   CV_PAGE_PADDING_MM,
   CV_PAGE_WIDTH_MM,
@@ -48,9 +52,10 @@ export function CvTemplate({
             boxSizing: "border-box",
             backgroundColor: "#ffffff",
             color: "#18181b",
-            fontFamily: "'Georgia', 'Times New Roman', serif",
-            fontSize: "10.5pt",
-            lineHeight: 1.4,
+            fontFamily: CV_FONT_FAMILY,
+            fontSize: `${CV_BODY_FONT_SIZE_PT}pt`,
+            lineHeight: CV_LINE_HEIGHT,
+            ...CV_DISABLE_LIGATURES_STYLE,
             overflow: "hidden",
             marginBottom: pageIndex < pages.length - 1 ? "16px" : 0,
             boxShadow: "0 1px 4px rgba(0,0,0,0.12)",

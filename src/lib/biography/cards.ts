@@ -104,7 +104,6 @@ export function experienceTypeOrder(biography: Biography): string[] {
     "research",
     "projects",
     "experience",
-    "sports",
   ];
   const rest = [...grouped.keys()].filter((key) => !known.includes(key)).sort();
   return [...known.filter((key) => grouped.has(key)), ...rest];
@@ -121,6 +120,7 @@ export function attributeTypeOrder(biography: Biography): string[] {
     "publications",
     "references",
     "languages",
+    "sports",
   ];
   const rest = [...grouped.keys()].filter((key) => !known.includes(key)).sort();
   return [...known.filter((key) => grouped.has(key)), ...rest];

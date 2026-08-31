@@ -11,7 +11,6 @@ export const KNOWN_EXPERIENCE_SOURCE_TYPES = [
   "research",
   "projects",
   "experience",
-  "sports",
 ] as const;
 
 export const KNOWN_ATTRIBUTE_SOURCE_TYPES = [
@@ -23,6 +22,7 @@ export const KNOWN_ATTRIBUTE_SOURCE_TYPES = [
   "publications",
   "references",
   "languages",
+  "sports",
 ] as const;
 
 /** @deprecated Prefer dynamic AI category ids (string). Kept for label fallbacks. */
@@ -44,7 +44,8 @@ export type AttributeCategoryKey =
   | "awards"
   | "publications"
   | "references"
-  | "languages";
+  | "languages"
+  | "sports";
 
 export type BiographyCategoryKey = string;
 
@@ -156,49 +157,126 @@ export interface DynamicCategoryDefinition {
   reason: string;
 }
 
-/** One candidate bullet for an experience (topic + show-importance). */
+/** One resume bullet (text + show-importance). */
 export interface ExperienceBulletCandidate {
   id: string;
-  /** What the bullet should be about. */
-  topic: string;
+  /** @deprecated Topics are no longer generated; kept for older sessions. */
+  topic?: string;
   /** 0 = never show; 100 = always prefer. Used by page-fit. */
   importance: number;
+  /** Job-fit 0–10 (AI). */
+  relevance?: number;
+  relevance_reason?: string;
+  /** Outcome/scale 0–10 (AI). */
+  impact?: number;
+  impact_reason?: string;
+  /** Distinctiveness 0–10 (AI): 0 = baseline expectation, 10 = top ~10% of applicants. */
+  uniqueness?: number;
+  uniqueness_reason?: string;
+  /** Recency 0–10 from the parent experience end date. */
+  recency?: number;
+  /** Duration 0–10 from years/(years+2) of the parent experience. */
+  duration?: number;
   /** Generated or user-edited bullet text. */
   text?: string;
 }
 
 export interface ExperienceAnalysisItem {
-  /** Dynamic AI category id. */
+  /** Primary resume section (first of `categories`). */
   category: string;
+  /** Best-fit section first, then alternatives. Always at least one. */
+  categories?: string[];
   id: string;
+  /** 0–100 page-fit importance from the selected score-combine formula, scaled so the top item is 100. */
   relevance_score: number;
+  /** Job-fit 0–10 (AI). */
+  relevance?: number;
+  relevance_reason?: string;
+  /** Outcome/scale 0–10 (AI). */
+  impact?: number;
+  impact_reason?: string;
+  uniqueness?: number;
+  uniqueness_reason?: string;
+  /** Recency 0–10 from the end date (1.0 half-life → 5/10 at 8 years). */
+  recency?: number;
+  /** Duration 0–10 from years/(years+2). Current/future-end roles are 10/10. */
+  duration?: number;
   reason: string;
+  score_note?: string;
   bullets: ExperienceBulletCandidate[];
 }
 
 export interface AttributeAnalysisItem {
-  /** Dynamic AI category id. */
+  /** Primary resume section (first of `categories`). */
   category: string;
+  /** Best-fit section first, then alternatives. Always at least one. */
+  categories?: string[];
   id: string;
   relevance_score: number;
+  relevance?: number;
+  relevance_reason?: string;
+  impact?: number;
+  impact_reason?: string;
+  uniqueness?: number;
+  uniqueness_reason?: string;
+  recency?: number;
+  duration?: number;
   reason: string;
+  score_note?: string;
 }
 
 export interface ExperienceMergeGroup {
   id: string;
   category?: string;
+  categories?: string[];
   member_ids: string[];
   relevance_score?: number;
+  relevance?: number;
+  relevance_reason?: string;
+  impact?: number;
+  impact_reason?: string;
+  uniqueness?: number;
+  uniqueness_reason?: string;
+  recency?: number;
+  duration?: number;
   bullets?: ExperienceBulletCandidate[];
+  /** Why these items were combined (code heuristic, AI, or manual). */
+  reason?: string;
+  /** Why this combined entry has its importance score. */
+  score_reason?: string;
+  score_note?: string;
 }
 
 export interface AttributeMergeGroup {
   id: string;
   category?: string;
+  categories?: string[];
   member_ids: string[];
   relevance_score?: number;
-  /** Optional AI/user title for the merged attribute row. */
+  relevance?: number;
+  relevance_reason?: string;
+  impact?: number;
+  impact_reason?: string;
+  uniqueness?: number;
+  uniqueness_reason?: string;
+  recency?: number;
+  duration?: number;
+  score_note?: string;
+  /** Display name for the combined item inside its attribute category. */
   title?: string;
+  /** Why these items were combined (AI, code, or manual). */
+  reason?: string;
+  /** Why this combined item has its importance score. */
+  score_reason?: string;
+}
+
+export interface ProposedMergeGroup {
+  member_ids: string[];
+  reason: string;
+}
+
+export interface MergeProposalResponse {
+  merges: ProposedMergeGroup[];
 }
 
 export interface HighLevelAnalysis {
@@ -212,10 +290,59 @@ export interface HighLevelAnalysis {
   attribute_merges?: AttributeMergeGroup[];
 }
 
+export interface GeneratedExperienceItem {
+  id: string;
+  category: string;
+  title: string;
+  organization?: string;
+  location?: string;
+  bullets: { text: string }[];
+}
+
+export interface GenerateAnalysisResponse {
+  experience_analysis: GeneratedExperienceItem[];
+  attribute_analysis: { id: string; category: string }[];
+  summary: string;
+}
+
+export interface ScoreBullet {
+  relevance: number;
+  relevance_reason: string;
+  impact: number;
+  impact_reason: string;
+  uniqueness: number;
+  uniqueness_reason: string;
+}
+
+export interface ScoreExperience {
+  id: string;
+  relevance: number;
+  relevance_reason: string;
+  impact: number;
+  impact_reason: string;
+  uniqueness: number;
+  uniqueness_reason: string;
+  bullets: ScoreBullet[];
+}
+
+export interface ScoreAttribute {
+  id: string;
+  relevance: number;
+  relevance_reason: string;
+  impact: number;
+  impact_reason: string;
+  uniqueness: number;
+  uniqueness_reason: string;
+}
+
+export interface ScoreResponse {
+  experiences: ScoreExperience[];
+  attributes: ScoreAttribute[];
+}
+
 export interface BatchedExperienceText {
   id: string;
-  summary: string;
-  bullets: { id: string; text: string }[];
+  bullets: { text: string }[];
   title?: string;
   organization?: string;
   location?: string;
@@ -224,17 +351,9 @@ export interface BatchedExperienceText {
 export interface BatchedCvTextGeneration {
   summary: string;
   experiences: BatchedExperienceText[];
-  attributes?: { id: string; title: string }[];
-  ui_labels?: {
-    at: string;
-    present: string;
-    starting: string;
-    expected: string;
-  };
 }
 
 export interface GeneratedCvExperienceText {
-  summary: string;
   title?: string;
   organization?: string;
   location?: string;
@@ -273,37 +392,56 @@ export interface GeneratedCvTexts {
 
 export type BiographyKeyMapping = Record<string, string>;
 
+export type ScoreCombineMode =
+  | "product"
+  | "average"
+  | "relevanceImpactTimesRest";
+
 export interface GenerationSettings {
   jobDescription: string;
   anonymousMode: boolean;
   pageCount: number;
   contacts: ContactDetail[];
   language: string;
+  /** How 0–10 factors become 0–100 importance. Reapplied without calling the model. */
+  scoreCombine: ScoreCombineMode;
+  /** Recency half-life in years (editable; seeded from the uploaded CV). */
+  recencyHalfLifeYears: number;
 }
 
 export interface DebugLogEntry {
   id: string;
   timestamp: string;
   endpoint: string;
-  request: unknown;
+  /** Parsed model JSON (or raw model text). Never the HTTP API envelope. */
   response: unknown | null;
   error?: string;
   status: "pending" | "success" | "error";
   events: { timestamp: string; message: string }[];
   systemPrompt?: string;
   userPrompt?: string;
+  model?: string;
+  temperature?: number;
+  responseMimeType?: string;
+  responseJsonSchema?: unknown;
+  usage?: {
+    prompt_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+  };
 }
 
 export interface CvBulletPoint {
   id: string;
   text: string;
   importance: number;
-  topic: string;
+  topic?: string;
 }
 
 export interface CvExperienceEntry {
   id: string;
   category: string;
+  categories?: string[];
   title: string;
   subtitle: string;
   dateRange: string;
@@ -391,6 +529,7 @@ export const ATTRIBUTE_CATEGORIES: AttributeCategoryKey[] = [
   "publications",
   "references",
   "languages",
+  "sports",
 ];
 
 export function sourceTypeLabel(type: string): string {

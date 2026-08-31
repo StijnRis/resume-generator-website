@@ -91,4 +91,5 @@ export const ATTRIBUTE_KEYS = [
   "publications",
   "references",
   "languages",
+  "sports",
 ] as const;

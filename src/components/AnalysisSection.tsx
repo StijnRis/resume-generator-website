@@ -9,22 +9,29 @@ import {
   MAX_IMPORTANCE,
   normalizeBullets,
 } from "@/lib/analysis/experience-score";
+import {
+  durationScoreFromDates,
+  formatDualScoreReason,
+  mergedDurationScore,
+  recencyFactor,
+  recencyToTen,
+  RECENCY_HALF_LIFE_YEARS,
+} from "@/lib/analysis/dual-score";
 import { getMergeColorTheme } from "@/lib/analysis/merge-colors";
 import {
   addAttributeMergeGroup,
-  getAttributeMergeGroups,
-  getAttributeMergeLabel,
+  getAttributeMergeGroupsForCategory,
   getMemberIdsInAttributeMerges,
+  getMergedAttributeDisplayName,
   removeAttributeMergeGroup,
   shouldIncludeAttributeCategory,
+  updateAttributeMergeGroup,
 } from "@/lib/analysis/attribute-merges";
 import {
   addMergeGroup,
   getMemberIdsInMerges,
   getMergeGroupsForCategory,
-  getSuggestedMergeLabel,
   removeMergeGroup,
-  suggestMergeGroupsForCategory,
   updateMergeGroup,
 } from "@/lib/analysis/merges";
 import {
@@ -39,7 +46,9 @@ import {
   getExperienceItemById,
   groupAttributeAnalysis,
   groupExperienceAnalysis,
+  itemCategories,
 } from "@/lib/biography/lookup";
+import { getAttributeById, getExperienceById } from "@/lib/biography/flat";
 import { formatDate, formatDateRange, formatMergedDateRange, parseDateForSort } from "@/lib/formatting/dates";
 import type {
   AttributeAnalysisItem,
@@ -50,6 +59,7 @@ import type {
   HighLevelAnalysis,
 } from "@/lib/types";
 import { ScoreSlider } from "@/components/ScoreSlider";
+import { InfoTip } from "@/components/InfoTip";
 import { NumberEvidenceList } from "@/components/NumberEvidenceList";
 import {
   sourceTextFromUnknown,
@@ -128,20 +138,81 @@ function ExperienceEditFields({
   );
 }
 
+function recencyTenFromEndDate(
+  endDate?: string | null,
+  halfLifeYears: number = RECENCY_HALF_LIFE_YEARS,
+): number {
+  return recencyToTen(recencyFactor(endDate, new Date(), halfLifeYears));
+}
+
+function recencyTenForExperience(
+  biography: Biography,
+  id: string,
+  halfLifeYears: number = RECENCY_HALF_LIFE_YEARS,
+): number {
+  return recencyTenFromEndDate(
+    getExperienceById(biography, id)?.end_date,
+    halfLifeYears,
+  );
+}
+
+function recencyTenForAttribute(
+  biography: Biography,
+  id: string,
+  halfLifeYears: number = RECENCY_HALF_LIFE_YEARS,
+): number {
+  const item = getAttributeById(biography, id);
+  const date =
+    String(item?.date ?? "").trim() ||
+    String(item?.release_date ?? "").trim() ||
+    null;
+  return recencyTenFromEndDate(date, halfLifeYears);
+}
+
+function durationScoreForExperience(biography: Biography, id: string) {
+  const source = getExperienceById(biography, id);
+  return durationScoreFromDates(source?.start_date, source?.end_date);
+}
+
+function durationScoreForMerge(biography: Biography, ids: string[]) {
+  return mergedDurationScore(
+    ids.map((id) => {
+      const source = getExperienceById(biography, id);
+      return { start: source?.start_date, end: source?.end_date };
+    }),
+  );
+}
+
+function maxRecencyTen(values: number[]): number {
+  if (values.length === 0) return recencyToTen(1);
+  return Math.max(0, ...values);
+}
+
+function scoreReason(
+  fields: Parameters<typeof formatDualScoreReason>[0],
+  recencyTen: number,
+  duration?: { ten?: number; label?: string },
+): string {
+  return formatDualScoreReason({
+    ...fields,
+    recency: fields.recency ?? recencyTen,
+    duration: fields.duration ?? duration?.ten,
+    durationLabel: duration?.label,
+  });
+}
+
 function BulletRow({
   importance,
-  topic,
   text,
+  reason,
   onImportanceChange,
-  onTopicChange,
   onTextChange,
   onRemove,
 }: {
   importance: number;
-  topic: string;
   text: string;
+  reason?: string;
   onImportanceChange: (value: number) => void;
-  onTopicChange: (value: string) => void;
   onTextChange: (value: string) => void;
   onRemove: () => void;
 }) {
@@ -155,20 +226,16 @@ function BulletRow({
           label="Imp."
           value={importance}
           valueLabel={`${importance}`}
+          reason={reason}
+          commitOnRelease
           onChange={onImportanceChange}
         />
       </div>
       <input
-        value={topic}
-        onChange={(e) => onTopicChange(e.target.value)}
-        placeholder="Topic"
-        className="flex-1 min-w-[8rem] rounded border border-zinc-200 bg-white px-2 py-1 text-xs"
-      />
-      <input
         value={text}
         onChange={(e) => onTextChange(e.target.value)}
         placeholder="Bullet text"
-        className="flex-[2] min-w-[10rem] rounded border border-zinc-200 bg-white px-2 py-1 text-xs"
+        className="flex-1 min-w-[10rem] rounded border border-zinc-200 bg-white px-2 py-1 text-xs"
       />
       <button
         type="button"
@@ -192,14 +259,12 @@ interface AnalysisSectionProps {
   canAnalyze: boolean;
   generatedTexts?: GeneratedCvTexts | null;
   onGeneratedTextsChange?: (texts: GeneratedCvTexts) => void;
-  onRegenerateTexts?: () => void;
-  canRegenerateTexts?: boolean;
-  textsStale?: boolean;
   scrollToId?: string | null;
   onScrollHandled?: () => void;
   onContentItemClick?: (id: string) => void;
   /** Bullets actually placed on the fitted CV per experience id. */
   placedBulletCounts?: Record<string, number>;
+  recencyHalfLifeYears?: number;
 }
 
 function sortExperienceItems(
@@ -225,40 +290,6 @@ function sortExperienceItems(
           parseDateForSort(sourceB?.start_date as string);
     return endB - endA;
   });
-}
-
-function sortAttributeItems(
-  biography: Biography,
-  items: AttributeAnalysisItem[],
-): AttributeAnalysisItem[] {
-  return [...items].sort((a, b) => {
-    const skillLike = /skill|tool/i.test(a.category) || /skill|tool/i.test(b.category);
-    if (skillLike && b.relevance_score !== a.relevance_score) {
-      return b.relevance_score - a.relevance_score;
-    }
-
-    const sourceA = getAttributeItemById(biography, a.category, a.id);
-    const sourceB = getAttributeItemById(biography, b.category, b.id);
-    const dateA = getAttributeSortDate(a.category, sourceA);
-    const dateB = getAttributeSortDate(b.category, sourceB);
-    if (dateA !== dateB) return dateB - dateA;
-
-    const nameA = getAttributeDisplayName(sourceA, a.category);
-    const nameB = getAttributeDisplayName(sourceB, b.category);
-    return nameA.localeCompare(nameB);
-  });
-}
-
-function getAttributeSortDate(category: string, source: unknown): number {
-  if (!source || typeof source !== "object") return 0;
-  const obj = source as Record<string, unknown>;
-  if (category === "publications") {
-    return parseDateForSort(String(obj.release_date ?? ""));
-  }
-  if (category === "certificates" || category === "awards") {
-    return parseDateForSort(String(obj.date ?? ""));
-  }
-  return 0;
 }
 
 function getExperienceDateMeta(
@@ -292,6 +323,40 @@ function getAttributeDateMeta(
   return "";
 }
 
+function ExperienceCategorySelect({
+  value,
+  options,
+  onChange,
+}: {
+  value: string;
+  options: { id: string; label: string }[];
+  onChange: (category: string) => void;
+}) {
+  const known = options.some((option) => option.id === value);
+  return (
+    <label
+      className="inline-flex items-center gap-1 text-xs text-zinc-500"
+      onClick={(e) => e.stopPropagation()}
+    >
+      Category
+      <select
+        className="max-w-[12rem] rounded border border-zinc-300 bg-white px-1.5 py-0.5 text-xs text-zinc-800"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      >
+        {!known && value ? (
+          <option value={value}>{value}</option>
+        ) : null}
+        {options.map((option) => (
+          <option key={option.id} value={option.id}>
+            {option.label || option.id}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 function getGroupImportance(
   group: ExperienceMergeGroup,
   members: ExperienceAnalysisItem[],
@@ -310,13 +375,11 @@ export function AnalysisSection({
   canAnalyze,
   generatedTexts = null,
   onGeneratedTextsChange,
-  onRegenerateTexts,
-  canRegenerateTexts = false,
-  textsStale = false,
   scrollToId = null,
   onScrollHandled,
   onContentItemClick,
   placedBulletCounts = {},
+  recencyHalfLifeYears = RECENCY_HALF_LIFE_YEARS,
 }: AnalysisSectionProps) {
   const [expandedRaw, setExpandedRaw] = useState<Set<string>>(new Set());
   const [translationsOpen, setTranslationsOpen] = useState(false);
@@ -362,6 +425,12 @@ export function AnalysisSection({
 
   useEffect(() => {
     if (!scrollToId || !listRef.current) return;
+    setFoldedIds((prev) => {
+      if (!prev.has(scrollToId)) return prev;
+      const next = new Set(prev);
+      next.delete(scrollToId);
+      return next;
+    });
     const el = listRef.current.querySelector(
       `[data-content-id="${CSS.escape(scrollToId)}"]`,
     );
@@ -404,7 +473,6 @@ export function AnalysisSection({
   ) => {
     if (!generatedTexts || !onGeneratedTextsChange) return;
     const current = generatedTexts.experiences[id] ?? {
-      summary: "",
       title: "",
     };
     onGeneratedTextsChange({
@@ -423,7 +491,7 @@ export function AnalysisSection({
   ) => {
     if (!onGeneratedTextsChange) return;
     const base = generatedTexts ?? { experiences: {}, attributes: {} };
-    const current = base.experiences[expId] ?? { summary: "", title: "" };
+    const current = base.experiences[expId] ?? { title: "" };
     onGeneratedTextsChange({
       ...base,
       experiences: {
@@ -497,12 +565,27 @@ export function AnalysisSection({
           ? { ...entry, id: label, label }
           : entry,
       ),
-      experience_analysis: analysis.experience_analysis.map((item) =>
-        item.category === oldKey ? { ...item, category: label } : item,
-      ),
-      experience_merges: (analysis.experience_merges ?? []).map((group) =>
-        group.category === oldKey ? { ...group, category: label } : group,
-      ),
+      experience_analysis: analysis.experience_analysis.map((item) => {
+        const categories = itemCategories(item).map((entry) =>
+          entry === oldKey ? label : entry,
+        );
+        return {
+          ...item,
+          category: item.category === oldKey ? label : item.category,
+          categories,
+        };
+      }),
+      experience_merges: (analysis.experience_merges ?? []).map((group) => {
+        const categories = itemCategories({
+          category: group.category ?? "",
+          categories: group.categories,
+        }).map((entry) => (entry === oldKey ? label : entry));
+        return {
+          ...group,
+          category: group.category === oldKey ? label : group.category,
+          categories,
+        };
+      }),
     });
   };
 
@@ -537,27 +620,71 @@ export function AnalysisSection({
     });
   };
 
-  const updateCategoryOrder = (
-    categoryId: string,
-    order: number,
-    kind: "experience" | "attribute",
-  ) => {
+  const updateCategoryOrder = (categoryId: string, order: number) => {
     if (!analysis) return;
-    if (kind === "experience") {
-      onAnalysisChange({
-        ...analysis,
-        experience_categories: analysis.experience_categories.map((entry) =>
-          entry.id === categoryId ? { ...entry, order } : entry,
-        ),
-      });
-    } else {
-      onAnalysisChange({
-        ...analysis,
-        attribute_categories: analysis.attribute_categories.map((entry) =>
-          entry.id === categoryId ? { ...entry, order } : entry,
-        ),
-      });
-    }
+    onAnalysisChange({
+      ...analysis,
+      experience_categories: analysis.experience_categories.map((entry) =>
+        entry.id === categoryId ? { ...entry, order } : entry,
+      ),
+    });
+  };
+
+  const experienceCategoryOptions = useMemo(
+    () =>
+      analysis
+        ? getExperienceCategoryDefs(analysis).map((def) => ({
+            id: def.id,
+            label: def.label || def.id,
+          }))
+        : [],
+    [analysis],
+  );
+
+  const moveExperienceItemCategory = (itemId: string, nextCategory: string) => {
+    if (!analysis || !nextCategory) return;
+    onAnalysisChange({
+      ...analysis,
+      experience_analysis: analysis.experience_analysis.map((item) =>
+        item.id === itemId
+          ? { ...item, category: nextCategory, categories: [nextCategory] }
+          : item,
+      ),
+    });
+    setSelectedForMerge((prev) => {
+      const next = { ...prev };
+      for (const [cat, set] of Object.entries(next)) {
+        if (!set.has(itemId)) continue;
+        const copy = new Set(set);
+        copy.delete(itemId);
+        next[cat] = copy;
+      }
+      return next;
+    });
+  };
+
+  const moveExperienceMergeCategory = (
+    groupId: string,
+    nextCategory: string,
+  ) => {
+    if (!analysis || !nextCategory) return;
+    const group = (analysis.experience_merges ?? []).find(
+      (entry) => entry.id === groupId,
+    );
+    const memberIds = new Set(group?.member_ids ?? []);
+    onAnalysisChange({
+      ...analysis,
+      experience_merges: (analysis.experience_merges ?? []).map((entry) =>
+        entry.id === groupId
+          ? { ...entry, category: nextCategory, categories: [nextCategory] }
+          : entry,
+      ),
+      experience_analysis: analysis.experience_analysis.map((item) =>
+        memberIds.has(item.id)
+          ? { ...item, category: nextCategory, categories: [nextCategory] }
+          : item,
+      ),
+    });
   };
 
   const updateExperienceImportance = (id: string, score: number) => {
@@ -573,7 +700,7 @@ export function AnalysisSection({
   const updateExperienceBulletField = (
     itemId: string,
     bulletId: string,
-    update: Partial<{ topic: string; importance: number }>,
+    update: Partial<{ importance: number }>,
   ) => {
     if (!analysis) return;
     onAnalysisChange({
@@ -602,7 +729,7 @@ export function AnalysisSection({
               bullets: normalizeBullets(
                 [
                   ...normalizeBullets(item.bullets, item.id),
-                  { id: "", topic: "", importance: 50, text: "" },
+                  { id: "", importance: 50, text: "" },
                 ],
                 item.id,
               ),
@@ -632,7 +759,7 @@ export function AnalysisSection({
   const updateGroupBulletField = (
     groupId: string,
     bulletId: string,
-    update: Partial<{ topic: string; importance: number }>,
+    update: Partial<{ importance: number }>,
   ) => {
     if (!analysis) return;
     const group = (analysis.experience_merges ?? []).find(
@@ -654,7 +781,7 @@ export function AnalysisSection({
     const bullets = normalizeBullets(
       [
         ...normalizeBullets(group.bullets, group.id),
-        { id: "", topic: "", importance: 50, text: "" },
+        { id: "", importance: 50, text: "" },
       ],
       group.id,
     );
@@ -729,10 +856,6 @@ export function AnalysisSection({
       analysis ? getMemberIdsInAttributeMerges(analysis) : new Set<string>(),
     [analysis],
   );
-  const attributeMerges = useMemo(
-    () => (analysis ? getAttributeMergeGroups(analysis) : []),
-    [analysis],
-  );
 
   const sortedExperienceCategories = useMemo(() => {
     if (!analysis) return [];
@@ -746,7 +869,10 @@ export function AnalysisSection({
     if (!analysis) return [];
     return getAttributeCategoryDefs(analysis)
       .filter((def) => (attributeGroups?.get(def.id)?.length ?? 0) > 0)
-      .sort((a, b) => getCategoryOrder(analysis, a.id) - getCategoryOrder(analysis, b.id))
+      .sort(
+        (a, b) =>
+          getCategoryOrder(analysis, a.id) - getCategoryOrder(analysis, b.id),
+      )
       .map((def) => def.id);
   }, [analysis, attributeGroups]);
 
@@ -763,21 +889,6 @@ export function AnalysisSection({
           </h2>
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          {onRegenerateTexts && (
-            <button
-              type="button"
-              onClick={onRegenerateTexts}
-              disabled={!canRegenerateTexts || generating || !textsStale}
-              className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-sm font-medium text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 transition-colors"
-              title={
-                textsStale
-                  ? "Bullets changed — regenerate AI texts"
-                  : "No bullet changes since last generation"
-              }
-            >
-              {generating ? "Generating..." : "Regenerate texts"}
-            </button>
-          )}
           <button
             type="button"
             onClick={onAnalyze}
@@ -787,7 +898,7 @@ export function AnalysisSection({
             {loading
               ? "Analyzing..."
               : generating
-                ? "Writing texts..."
+                ? "Scoring..."
                 : analysis
                   ? "Re-analyze"
                   : "Analyze with AI"}
@@ -942,11 +1053,6 @@ export function AnalysisSection({
                   (item) => !mergedMemberIds.has(item.id),
                 );
                 const categoryMerges = getMergeGroupsForCategory(analysis, cat);
-                const suggestions = suggestMergeGroupsForCategory(
-                  biography,
-                  analysis,
-                  cat,
-                );
                 const categorySelection = getCategorySelection(cat);
 
                 if (items.length === 0 && categoryMerges.length === 0) {
@@ -1003,28 +1109,9 @@ export function AnalysisSection({
                             : "All items excluded — hidden on resume"
                         }
                         commitOnRelease
-                        onChange={(order) =>
-                          updateCategoryOrder(cat, order, "experience")
-                        }
+                        onChange={(order) => updateCategoryOrder(cat, order)}
                       />
                     </div>
-
-                    {suggestions.length > 0 && (
-                      <div className="mt-2 flex flex-wrap gap-1">
-                        {suggestions.map((memberIds) => (
-                          <button
-                            key={memberIds.join("-")}
-                            type="button"
-                            onClick={() =>
-                              combineExperienceMembers(cat, memberIds)
-                            }
-                            className="rounded-full border border-violet-200 bg-violet-100 px-2 py-0.5 text-[10px] text-violet-800 hover:bg-violet-200"
-                          >
-                            Combine {getSuggestedMergeLabel(biography, analysis, memberIds)}
-                          </button>
-                        ))}
-                      </div>
-                    )}
 
                     {categorySelection.size >= 2 && (
                       <button
@@ -1049,11 +1136,6 @@ export function AnalysisSection({
                               item != null,
                           );
 
-                        const title = getSuggestedMergeLabel(
-                          biography,
-                          analysis,
-                          group.member_ids,
-                        );
                         const importance = getGroupImportance(group, members);
                         const theme = getMergeColorTheme(group.id);
                         const excludedDefault = importance <= 0;
@@ -1095,70 +1177,14 @@ export function AnalysisSection({
                                 <div className="flex items-start justify-between gap-2">
                                   <div className="min-w-0">
                                     <p
-                                      className={`text-xs font-semibold uppercase ${theme.text}`}
+                                      className={`text-xs font-semibold uppercase inline-flex items-center gap-1 ${theme.text}`}
                                     >
                                       Combined
+                                      {group.reason ? (
+                                        <InfoTip text={group.reason} />
+                                      ) : null}
                                     </p>
-                                    <p className="text-sm font-medium text-zinc-900 leading-snug">
-                                      {title}
-                                    </p>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      handleUnmergeExperience(group.id);
-                                    }}
-                                    className={`text-xs shrink-0 ${theme.button}`}
-                                  >
-                                    Unmerge
-                                  </button>
-                                </div>
-
-                                {!folded && (
-                                  <div
-                                    className="space-y-2"
-                                    onClick={(e) => e.stopPropagation()}
-                                  >
-                                    <ScoreSlider
-                                      min={0}
-                                      max={MAX_IMPORTANCE}
-                                      label="Importance"
-                                      value={importance}
-                                      valueLabel={formatImportanceSliderValue(
-                                        importance,
-                                      )}
-                                      onChange={(score) =>
-                                        onAnalysisChange(
-                                          updateMergeGroup(analysis, group.id, {
-                                            relevance_score: score,
-                                          }),
-                                        )
-                                      }
-                                    />
-                                    <div className="space-y-1">
-                                      {members.map((member) => (
-                                        <p
-                                          key={member.id}
-                                          className="text-xs text-zinc-500 whitespace-pre-wrap"
-                                        >
-                                          <span className="font-medium text-zinc-600">
-                                            {getExperienceDisplayName(
-                                              getExperienceItemById(
-                                                biography,
-                                                member.category,
-                                                member.id,
-                                              ),
-                                              member.category,
-                                            )}
-                                            :{" "}
-                                          </span>
-                                          {member.reason}
-                                        </p>
-                                      ))}
-                                    </div>
-
-                                    <div className="flex flex-wrap gap-1">
+                                    <div className="mt-1 flex flex-wrap gap-1">
                                       {members.map((member) => {
                                         const source = getExperienceItemById(
                                           biography,
@@ -1184,6 +1210,69 @@ export function AnalysisSection({
                                         );
                                       })}
                                     </div>
+                                  </div>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <ExperienceCategorySelect
+                                      value={group.category ?? cat}
+                                      options={experienceCategoryOptions}
+                                      onChange={(next) =>
+                                        moveExperienceMergeCategory(
+                                          group.id,
+                                          next,
+                                        )
+                                      }
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleUnmergeExperience(group.id);
+                                      }}
+                                      className={`text-xs shrink-0 ${theme.button}`}
+                                    >
+                                      Unmerge
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {!folded && (
+                                  <div
+                                    className="space-y-2"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <ScoreSlider
+                                      min={0}
+                                      max={MAX_IMPORTANCE}
+                                      label="Importance"
+                                      value={importance}
+                                      valueLabel={formatImportanceSliderValue(
+                                        importance,
+                                      )}
+                                      reason={scoreReason(
+                                        group,
+                                        maxRecencyTen(
+                                          group.member_ids.map((id) =>
+                                            recencyTenForExperience(
+                                              biography,
+                                              id,
+                                              recencyHalfLifeYears,
+                                            ),
+                                          ),
+                                        ),
+                                        durationScoreForMerge(
+                                          biography,
+                                          group.member_ids,
+                                        ),
+                                      )}
+                                      commitOnRelease
+                                      onChange={(score) =>
+                                        onAnalysisChange(
+                                          updateMergeGroup(analysis, group.id, {
+                                            relevance_score: score,
+                                          }),
+                                        )
+                                      }
+                                    />
 
                                     <button
                                       type="button"
@@ -1268,24 +1357,32 @@ export function AnalysisSection({
                                         <BulletRow
                                           key={bullet.id}
                                           importance={bullet.importance}
-                                          topic={bullet.topic}
                                           text={
                                             generatedBullets?.[bullet.id] ??
                                             bullet.text ??
                                             ""
                                           }
+                                          reason={scoreReason(
+                                            bullet,
+                                            maxRecencyTen(
+                                              group.member_ids.map((id) =>
+                                                recencyTenForExperience(
+                                                  biography,
+                                                  id,
+                                                  recencyHalfLifeYears,
+                                                ),
+                                              ),
+                                            ),
+                                            durationScoreForMerge(
+                                              biography,
+                                              group.member_ids,
+                                            ),
+                                          )}
                                           onImportanceChange={(value) =>
                                             updateGroupBulletField(
                                               group.id,
                                               bullet.id,
                                               { importance: value },
-                                            )
-                                          }
-                                          onTopicChange={(value) =>
-                                            updateGroupBulletField(
-                                              group.id,
-                                              bullet.id,
-                                              { topic: value },
                                             )
                                           }
                                           onTextChange={(value) =>
@@ -1383,6 +1480,13 @@ export function AnalysisSection({
                                   <p className="text-sm font-medium text-zinc-900 leading-snug">
                                     {name}
                                   </p>
+                                  <ExperienceCategorySelect
+                                    value={item.category}
+                                    options={experienceCategoryOptions}
+                                    onChange={(next) =>
+                                      moveExperienceItemCategory(item.id, next)
+                                    }
+                                  />
                                 </div>
 
                                 {!folded && (
@@ -1398,7 +1502,19 @@ export function AnalysisSection({
                                       valueLabel={formatImportanceSliderValue(
                                         importance,
                                       )}
-                                      reason={item.reason}
+                                      reason={scoreReason(
+                                        item,
+                                        recencyTenForExperience(
+                                          biography,
+                                          item.id,
+                                          recencyHalfLifeYears,
+                                        ),
+                                        durationScoreForExperience(
+                                          biography,
+                                          item.id,
+                                        ),
+                                      )}
+                                      commitOnRelease
                                       onChange={(score) =>
                                         updateExperienceImportance(
                                           item.id,
@@ -1463,24 +1579,28 @@ export function AnalysisSection({
                                         <BulletRow
                                           key={bullet.id}
                                           importance={bullet.importance}
-                                          topic={bullet.topic}
                                           text={
                                             generatedBullets?.[bullet.id] ??
                                             bullet.text ??
                                             ""
                                           }
+                                          reason={scoreReason(
+                                            bullet,
+                                            recencyTenForExperience(
+                                              biography,
+                                              item.id,
+                                              recencyHalfLifeYears,
+                                            ),
+                                            durationScoreForExperience(
+                                              biography,
+                                              item.id,
+                                            ),
+                                          )}
                                           onImportanceChange={(value) =>
                                             updateExperienceBulletField(
                                               item.id,
                                               bullet.id,
                                               { importance: value },
-                                            )
-                                          }
-                                          onTopicChange={(value) =>
-                                            updateExperienceBulletField(
-                                              item.id,
-                                              bullet.id,
-                                              { topic: value },
                                             )
                                           }
                                           onTextChange={(value) =>
@@ -1569,135 +1689,24 @@ export function AnalysisSection({
               )}
             </div>
 
-            {attributeMerges.length > 0 && (
-              <div className="space-y-1 mb-3">
-                {attributeMerges.map((group) => {
-                  const title =
-                    generatedTexts?.attributes?.[group.id]?.title ??
-                    group.title ??
-                    getAttributeMergeLabel(
-                      biography,
-                      analysis,
-                      group.member_ids,
-                    );
-                  const rawKey = `attr-raw-${group.id}`;
-                  const memberSources = group.member_ids
-                    .map((id) => {
-                      const item = analysis.attribute_analysis.find(
-                        (entry) => entry.id === id,
-                      );
-                      if (!item) return null;
-                      return getAttributeItemById(
-                        biography,
-                        item.category,
-                        item.id,
-                      );
-                    })
-                    .filter(Boolean);
-                  const memberItems = group.member_ids
-                    .map((id) =>
-                      analysis.attribute_analysis.find(
-                        (entry) => entry.id === id,
-                      ),
-                    )
-                    .filter(
-                      (entry): entry is AttributeAnalysisItem => entry != null,
-                    );
-
-                  return (
-                    <div
-                      key={group.id}
-                      data-content-id={group.id}
-                      className="rounded border border-violet-200 bg-violet-50 px-2 py-1.5 cursor-pointer"
-                      onClick={() => onContentItemClick?.(group.id)}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div
-                          className="min-w-0 flex-1"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <input
-                            value={title}
-                            onChange={(e) =>
-                              updateAttributeTitle(group.id, e.target.value)
-                            }
-                            className="w-full rounded border border-violet-200 bg-white px-2 py-1 text-sm"
-                            placeholder="Attribute row title"
-                          />
-                          <div className="mt-1 space-y-1">
-                            {memberItems.map((item) => {
-                              const source = getAttributeItemById(
-                                biography,
-                                item.category,
-                                item.id,
-                              );
-                              const fallback = getAttributeDisplayName(
-                                source,
-                                item.category,
-                              );
-                              const value =
-                                generatedTexts?.attributes?.[group.id]?.items?.[
-                                  item.id
-                                ] ?? fallback;
-                              return (
-                                <input
-                                  key={item.id}
-                                  value={value}
-                                  onChange={(e) =>
-                                    updateAttributeItemText(
-                                      group.id,
-                                      item.id,
-                                      e.target.value,
-                                      title,
-                                    )
-                                  }
-                                  className="w-full rounded border border-violet-100 bg-white px-2 py-1 text-xs"
-                                  placeholder="Attribute item"
-                                />
-                              );
-                            })}
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => toggleRaw(rawKey)}
-                            className="text-sm text-blue-600 hover:underline mt-1"
-                          >
-                            {expandedRaw.has(rawKey) ? "Hide" : "Show"} raw data
-                          </button>
-                          {expandedRaw.has(rawKey) &&
-                            memberSources.length > 0 && (
-                              <pre className="mt-1 text-xs bg-zinc-900 text-zinc-300 rounded p-2 overflow-x-auto max-h-40">
-                                {JSON.stringify(memberSources, null, 2)}
-                              </pre>
-                            )}
-                        </div>
-                        <button
-                          type="button"
-                          className="text-[10px] text-violet-700 hover:underline shrink-0"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onAnalysisChange(
-                              removeAttributeMergeGroup(analysis, group.id),
-                            );
-                          }}
-                        >
-                          Unmerge
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
             <div className="space-y-3">
               {sortedAttributeCategories.map((cat) => {
                 const items = (attributeGroups?.get(cat) ?? []).filter(
                   (item) => !mergedAttributeIds.has(item.id),
                 );
-                const sortedItems = sortAttributeItems(biography, items);
+                const categoryMerges = getAttributeMergeGroupsForCategory(
+                  analysis,
+                  cat,
+                );
+                if (items.length === 0 && categoryMerges.length === 0) {
+                  return null;
+                }
+                const sortedItems = items;
                 const maxImportance = Math.max(
                   ...items.map((item) => item.relevance_score),
+                  ...categoryMerges.map(
+                    (group) => group.relevance_score ?? 0,
+                  ),
                   0,
                 );
                 const categoryIncluded =
@@ -1719,7 +1728,7 @@ export function AnalysisSection({
                         : "border-zinc-100 bg-zinc-50 opacity-70"
                     }`}
                   >
-                    <div className="mb-2" onClick={(e) => e.stopPropagation()}>
+                    <div className="mb-2 flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
                       <input
                         value={sectionTitle}
                         onChange={(e) =>
@@ -1728,29 +1737,190 @@ export function AnalysisSection({
                         className="w-full rounded border border-zinc-200 bg-white px-2 py-1 text-sm font-medium"
                         placeholder="Attribute row title"
                       />
+                      <InfoTip
+                        text={
+                          visibleOnCv
+                            ? `Row order follows the highest item importance in this category (${maxImportance}).`
+                            : maxImportance <= 0
+                              ? "Hidden — all items importance 0"
+                              : "Hidden on the resume until this row is selected by page fit"
+                        }
+                      />
                     </div>
-                    <ScoreSlider
-                      compact
-                      label="Order"
-                      min={1}
-                      max={20}
-                      value={getCategoryOrder(analysis, cat)}
-                      valueLabel={`Order ${getCategoryOrder(analysis, cat)}`}
-                      reason={
-                        visibleOnCv
-                          ? getCategoryReason(analysis, cat) ||
-                            `Shown (max item importance ${maxImportance})`
-                          : maxImportance <= 0
-                            ? "Hidden — all items importance 0"
-                            : "Hidden — category max score is not higher than any other attribute item"
-                      }
-                      commitOnRelease
-                      onChange={(order) =>
-                        updateCategoryOrder(cat, order, "attribute")
-                      }
-                    />
 
                     <div className="mt-2 space-y-1 border-t border-zinc-200 pt-2">
+                      {categoryMerges.map((group) => {
+                        const members = group.member_ids
+                          .map((id) =>
+                            analysis.attribute_analysis.find(
+                              (entry) => entry.id === id,
+                            ),
+                          )
+                          .filter(
+                            (entry): entry is AttributeAnalysisItem =>
+                              entry != null,
+                          );
+                        const importance =
+                          group.relevance_score ??
+                          Math.max(
+                            0,
+                            ...members.map((item) => item.relevance_score),
+                          );
+                        const theme = getMergeColorTheme(group.id);
+                        const displayName =
+                          generatedTexts?.attributes?.[sectionId]?.items?.[
+                            group.id
+                          ] ??
+                          group.title ??
+                          getMergedAttributeDisplayName(
+                            biography,
+                            group.member_ids,
+                          );
+                        const rawKey = `attr-raw-${group.id}`;
+                        const memberSources = members
+                          .map((member) =>
+                            getAttributeItemById(
+                              biography,
+                              member.category,
+                              member.id,
+                            ),
+                          )
+                          .filter(Boolean);
+
+                        return (
+                          <div
+                            key={group.id}
+                            data-content-id={group.id}
+                            className={`rounded border px-2 py-1.5 cursor-pointer ${theme.border} ${theme.bg} ${
+                              importance <= 0 ? "opacity-60" : ""
+                            }`}
+                            onClick={() => onContentItemClick?.(group.id)}
+                          >
+                            <div
+                              className="space-y-2"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                                <div className="flex items-start justify-between gap-2">
+                                  <p
+                                    className={`text-xs font-semibold uppercase inline-flex items-center gap-1 ${theme.text}`}
+                                  >
+                                    Combined
+                                    {group.reason ? (
+                                      <InfoTip text={group.reason} />
+                                    ) : null}
+                                  </p>
+                                  <button
+                                    type="button"
+                                    className={`text-[10px] shrink-0 ${theme.button}`}
+                                    onClick={() =>
+                                      onAnalysisChange(
+                                        removeAttributeMergeGroup(
+                                          analysis,
+                                          group.id,
+                                        ),
+                                      )
+                                    }
+                                  >
+                                    Unmerge
+                                  </button>
+                                </div>
+                                <div className="flex flex-wrap gap-1">
+                                  {members.map((member) => {
+                                    const source = getAttributeItemById(
+                                      biography,
+                                      member.category,
+                                      member.id,
+                                    );
+                                    return (
+                                      <span
+                                        key={member.id}
+                                        className={`rounded px-1.5 py-0.5 text-xs ${theme.chip}`}
+                                      >
+                                        {getAttributeDisplayName(
+                                          source,
+                                          member.category,
+                                        )}
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                                <div className="flex gap-3 items-start">
+                                <div className="min-w-0 flex-1">
+                                <input
+                                  value={displayName}
+                                  onChange={(e) => {
+                                    const text = e.target.value;
+                                    onAnalysisChange(
+                                      updateAttributeMergeGroup(
+                                        analysis,
+                                        group.id,
+                                        { title: text },
+                                      ),
+                                    );
+                                    updateAttributeItemText(
+                                      sectionId,
+                                      group.id,
+                                      text,
+                                      sectionTitle,
+                                    );
+                                  }}
+                                  className="w-full rounded border border-violet-200 bg-white px-2 py-1 text-sm font-medium text-zinc-900"
+                                  placeholder="Name on resume"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => toggleRaw(rawKey)}
+                                  className="text-sm text-blue-600 hover:underline mt-1"
+                                >
+                                  {expandedRaw.has(rawKey) ? "Hide" : "Show"}{" "}
+                                  raw data
+                                </button>
+                                {expandedRaw.has(rawKey) &&
+                                  memberSources.length > 0 && (
+                                    <pre className="mt-1 text-xs bg-zinc-900 text-zinc-300 rounded p-2 overflow-x-auto max-h-40">
+                                      {JSON.stringify(memberSources, null, 2)}
+                                    </pre>
+                                  )}
+                              </div>
+                              <div className="w-40 shrink-0">
+                                <ScoreSlider
+                                  side
+                                  min={0}
+                                  max={MAX_IMPORTANCE}
+                                  label="Importance"
+                                  value={importance}
+                                  valueLabel={formatImportanceSliderValue(
+                                    importance,
+                                  )}
+                                  reason={scoreReason(
+                                    group,
+                                    maxRecencyTen(
+                                      group.member_ids.map((id) =>
+                                        recencyTenForAttribute(
+                                          biography,
+                                          id,
+                                          recencyHalfLifeYears,
+                                        ),
+                                      ),
+                                    ),
+                                  )}
+                                  commitOnRelease
+                                  onChange={(score) =>
+                                    onAnalysisChange(
+                                      updateAttributeMergeGroup(
+                                        analysis,
+                                        group.id,
+                                        { relevance_score: score },
+                                      ),
+                                    )
+                                  }
+                                />
+                              </div>
+                            </div>
+                            </div>
+                          </div>
+                        );
+                      })}
                       {sortedItems.map((item) => {
                         const source = getAttributeItemById(
                           biography,
@@ -1857,7 +2027,15 @@ export function AnalysisSection({
                                   valueLabel={formatImportanceSliderValue(
                                     item.relevance_score,
                                   )}
-                                  reason={item.reason}
+                                  reason={scoreReason(
+                                    item,
+                                    recencyTenForAttribute(
+                                    biography,
+                                    item.id,
+                                    recencyHalfLifeYears,
+                                  ),
+                                  )}
+                                  commitOnRelease
                                   onChange={(score) =>
                                     updateAttributeScore(item.id, score)
                                   }

@@ -120,10 +120,11 @@ export function getAttributeDisplayName(
   category?: string,
 ): string {
   const type =
-    category ||
     (item && typeof item === "object"
       ? String((item as BiographyAttribute).type ?? "")
-      : "");
+      : "") ||
+    category ||
+    "";
 
   if (type === "interests") {
     if (typeof item === "string") return item;
@@ -148,8 +149,13 @@ export function getAttributeDisplayName(
       return String(obj.name ?? "Publication");
     case "references":
       return String(obj.name ?? "Reference");
-    case "languages":
-      return `${obj.language ?? "Language"} (${obj.fluency ?? "unknown"})`;
+    case "languages": {
+      const language = String(obj.language ?? obj.name ?? "Language");
+      const fluency = String(obj.fluency ?? obj.level ?? "unknown");
+      return `${language} (${fluency})`;
+    }
+    case "sports":
+      return String(obj.name ?? obj.title ?? obj.value ?? "Sport");
     default:
       return String(obj.name ?? obj.title ?? obj.value ?? "Item");
   }
@@ -160,10 +166,11 @@ export function getAttributeRowLabel(
   category?: string,
 ): string {
   const type =
-    category ||
     (item && typeof item === "object"
       ? String((item as BiographyAttribute).type ?? "")
-      : "");
+      : "") ||
+    category ||
+    "";
 
   if (type === "skills" && item && typeof item === "object") {
     const obj = item as BiographyAttribute;
@@ -182,42 +189,7 @@ export function getAttributeRowItems(
   item: unknown,
   category?: string,
 ): string[] {
-  const type =
-    category ||
-    (item && typeof item === "object"
-      ? String((item as BiographyAttribute).type ?? "")
-      : "");
-
-  if (type === "interests") {
-    if (typeof item === "string") return [item];
-    if (item && typeof item === "object") {
-      const value = String(
-        (item as BiographyAttribute).value ??
-          (item as BiographyAttribute).name ??
-          "",
-      ).trim();
-      return value ? [value] : [];
-    }
-    return [String(item)];
-  }
-  if (!item || typeof item !== "object") return [];
-
-  const obj = item as BiographyAttribute;
-  if (type === "skills") {
-    const keywords = Array.isArray(obj.keywords)
-      ? obj.keywords.map(String).filter(Boolean)
-      : [];
-    if (keywords.length > 0) return keywords;
-    const name = String(obj.name ?? "").trim();
-    return name ? [name] : [];
-  }
-
-  if (type === "tools") {
-    const name = String(obj.name ?? "").trim();
-    return name ? [name] : [];
-  }
-
-  const label = getAttributeDisplayName(item, type);
+  const label = getAttributeDisplayName(item, category);
   return label && label !== "Unknown" ? [label] : [];
 }
 
@@ -277,6 +249,35 @@ export function getCategoryReason(
   return fromAttr?.reason ?? "";
 }
 
+/** Best-fit category first, then alternatives. Always at least `category`. */
+export function itemCategories(item: {
+  category: string;
+  categories?: string[];
+}): string[] {
+  const raw = item.categories?.length ? item.categories : [item.category];
+  const seen = new Set<string>();
+  const list: string[] = [];
+  for (const value of raw) {
+    const label = String(value ?? "").trim();
+    if (!label || seen.has(label)) continue;
+    seen.add(label);
+    list.push(label);
+  }
+  if (list.length === 0 && item.category) list.push(item.category);
+  return list;
+}
+
+export function remapItemCategories<
+  T extends { category: string; categories?: string[] },
+>(item: T, remap: (label: string) => string): T {
+  const categories = itemCategories(item)
+    .map(remap)
+    .filter(Boolean)
+    .filter((label, index, all) => all.indexOf(label) === index);
+  const category = categories[0] ?? remap(item.category);
+  return { ...item, category, categories: category ? [category, ...categories.slice(1)] : categories };
+}
+
 export function groupExperienceAnalysis(
   analysis: HighLevelAnalysis,
 ): Map<string, ExperienceAnalysisItem[]> {
@@ -285,9 +286,11 @@ export function groupExperienceAnalysis(
     map.set(def.id, []);
   }
   for (const item of analysis.experience_analysis) {
-    const list = map.get(item.category) ?? [];
-    list.push(item);
-    map.set(item.category, list);
+    for (const category of itemCategories(item)) {
+      const list = map.get(category) ?? [];
+      list.push(item);
+      map.set(category, list);
+    }
   }
   return map;
 }
@@ -300,9 +303,11 @@ export function groupAttributeAnalysis(
     map.set(def.id, []);
   }
   for (const item of analysis.attribute_analysis) {
-    const list = map.get(item.category) ?? [];
-    list.push(item);
-    map.set(item.category, list);
+    for (const category of itemCategories(item)) {
+      const list = map.get(category) ?? [];
+      list.push(item);
+      map.set(category, list);
+    }
   }
   return map;
 }

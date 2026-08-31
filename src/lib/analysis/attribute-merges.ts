@@ -1,15 +1,17 @@
-import { v4 as uuidv4 } from "uuid";
-
+import { formatDualScoreReason } from "@/lib/analysis/dual-score";
+import { MANUAL_MERGE_REASON } from "@/lib/analysis/merges";
 import {
   getAttributeCategoryDefs,
   getAttributeDisplayName,
   getAttributeItemById,
   getCategoryLabel,
 } from "@/lib/biography/lookup";
+import { getAttributes } from "@/lib/biography/flat";
 import type {
   AttributeAnalysisItem,
   AttributeMergeGroup,
   Biography,
+  BiographyAttribute,
   HighLevelAnalysis,
 } from "@/lib/types";
 
@@ -77,6 +79,13 @@ export function getAttributeUnitId(unit: CvAttributeUnit): string {
   return unit.type === "merged" ? unit.group.id : unit.item.id;
 }
 
+export function getAttributeUnitCategory(unit: CvAttributeUnit): string {
+  if (unit.type === "merged") {
+    return unit.group.category ?? unit.items[0]?.category ?? "";
+  }
+  return unit.item.category;
+}
+
 export function getAttributeUnitImportance(unit: CvAttributeUnit): number {
   if (unit.type === "merged") {
     if (unit.group.relevance_score != null) return unit.group.relevance_score;
@@ -85,33 +94,303 @@ export function getAttributeUnitImportance(unit: CvAttributeUnit): number {
   return unit.item.relevance_score;
 }
 
+export const MERGED_ATTRIBUTE_MEMBER_REASON = "Member of a combined attribute.";
+
+export function attributeMergeIdForMembers(memberIds: string[]): string {
+  return `attr-merge:${[...memberIds].filter(Boolean).sort().join("+")}`;
+}
+
+function compatibleAttributeTypes(a: string, b: string): boolean {
+  const norm = (type: string) =>
+    type.toLowerCase() === "tools" ? "skills" : type.toLowerCase();
+  return norm(a) === norm(b);
+}
+
+function normalizeAttributeName(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[._/\-]+/g, " ")
+    .replace(/\b(js|ts)\b/g, (match) =>
+      match === "js" ? "javascript" : "typescript",
+    )
+    .replace(/\breact\.?js\b/g, "react")
+    .replace(/\bnode\.?js\b/g, "node")
+    .replace(/\bamazon web services\b/g, "aws")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function tokenizeAttributeName(value: string): string[] {
+  return normalizeAttributeName(value)
+    .split(" ")
+    .filter((token) => token.length > 0);
+}
+
+/** True when one name's words are all present in the other (e.g. Mentorship ⊂ Technical Mentorship). */
+function namesNearDuplicate(a: string, b: string): boolean {
+  const left = tokenizeAttributeName(a);
+  const right = tokenizeAttributeName(b);
+  if (left.length === 0 || right.length === 0) return false;
+  if (left.join(" ") === right.join(" ")) return true;
+  const [shorter, longer] =
+    left.length <= right.length ? [left, right] : [right, left];
+  if (shorter.every((token) => token.length < 2)) return false;
+  const longerSet = new Set(longer);
+  return shorter.every((token) => longerSet.has(token));
+}
+
+export function isSafeAttributeMerge(
+  biography: Biography,
+  memberIds: string[],
+): boolean {
+  const unique = [...new Set(memberIds.filter(Boolean))];
+  if (unique.length < 2) return false;
+  const items = unique
+    .map((id) => getAttributes(biography).find((item) => item.id === id))
+    .filter((item): item is BiographyAttribute => item != null);
+  if (items.length !== unique.length) return false;
+  const types = items.map((item) => String(item.type ?? ""));
+  return types.every((type) => compatibleAttributeTypes(type, types[0]));
+}
+
+export const SUBSET_TITLE_MERGE_REASON =
+  "One title is a subset of the other.";
+
+function attributeNameForId(biography: Biography, id: string): string {
+  const item = getAttributes(biography).find((entry) => entry.id === id);
+  return item ? getAttributeDisplayName(item, item.type) : "";
+}
+
+/** Shortest / most general title among merged members (e.g. Mentorship ⊂ Technical Mentorship). */
+export function getMergedAttributeDisplayName(
+  biography: Biography,
+  memberIds: string[],
+): string {
+  const names = memberIds
+    .map((id) => attributeNameForId(biography, id))
+    .filter(Boolean);
+  if (names.length === 0) return "Combined attribute";
+  return [...names].sort((a, b) => {
+    const tokensA = tokenizeAttributeName(a);
+    const tokensB = tokenizeAttributeName(b);
+    if (tokensA.length !== tokensB.length) {
+      return tokensA.length - tokensB.length;
+    }
+    if (a.length !== b.length) return a.length - b.length;
+    return a.localeCompare(b);
+  })[0];
+}
+
+function makeAttributeMergeGroup(
+  biography: Biography,
+  memberIds: string[],
+  reason: string,
+): AttributeMergeGroup {
+  return {
+    id: attributeMergeIdForMembers(memberIds),
+    member_ids: memberIds,
+    title: getMergedAttributeDisplayName(biography, memberIds),
+    reason,
+  };
+}
+
+export function sanitizeProposedAttributeMerges(
+  biography: Biography,
+  proposed: { member_ids?: string[]; reason?: string }[] | undefined,
+): AttributeMergeGroup[] {
+  const used = new Set<string>();
+  const groups: AttributeMergeGroup[] = [];
+  for (const entry of proposed ?? []) {
+    const memberIds = [...new Set((entry.member_ids ?? []).filter(Boolean))];
+    if (memberIds.some((id) => used.has(id))) continue;
+    if (!isSafeAttributeMerge(biography, memberIds)) continue;
+    groups.push(
+      makeAttributeMergeGroup(
+        biography,
+        memberIds,
+        String(entry.reason ?? "").trim() || "Similar attributes combined.",
+      ),
+    );
+    for (const id of memberIds) used.add(id);
+  }
+  return groups;
+}
+
 /**
- * Include an attribute category only when its highest score is higher than
- * at least one other included attribute item, or it ties the global max.
- * Sole category is always kept.
+ * Merge attributes when one title's words are all present in another
+ * (Mentorship ⊂ Technical Mentorship). Skips ids already in `existing`.
+ */
+export function proposeSubsetTitleAttributeMerges(
+  biography: Biography,
+  existing: AttributeMergeGroup[] = [],
+): AttributeMergeGroup[] {
+  const used = new Set(existing.flatMap((group) => group.member_ids));
+  const candidates = getAttributes(biography).filter(
+    (item) => item.id && !used.has(item.id),
+  );
+  if (candidates.length < 2) return [];
+
+  const parent = new Map<string, string>();
+  const find = (id: string): string => {
+    const next = parent.get(id) ?? id;
+    if (next !== id) {
+      const root = find(next);
+      parent.set(id, root);
+      return root;
+    }
+    return id;
+  };
+  const union = (a: string, b: string) => {
+    const rootA = find(a);
+    const rootB = find(b);
+    if (rootA !== rootB) parent.set(rootA, rootB);
+  };
+
+  for (let i = 0; i < candidates.length; i++) {
+    for (let j = i + 1; j < candidates.length; j++) {
+      const a = candidates[i];
+      const b = candidates[j];
+      if (!a.id || !b.id) continue;
+      if (!isSafeAttributeMerge(biography, [a.id, b.id])) continue;
+      const nameA = getAttributeDisplayName(a, a.type);
+      const nameB = getAttributeDisplayName(b, b.type);
+      if (!namesNearDuplicate(nameA, nameB)) continue;
+      union(a.id, b.id);
+    }
+  }
+
+  const clusters = new Map<string, string[]>();
+  for (const item of candidates) {
+    if (!item.id) continue;
+    const root = find(item.id);
+    const list = clusters.get(root) ?? [];
+    list.push(item.id);
+    clusters.set(root, list);
+  }
+
+  const groups: AttributeMergeGroup[] = [];
+  for (const memberIds of clusters.values()) {
+    if (memberIds.length < 2) continue;
+    if (!isSafeAttributeMerge(biography, memberIds)) continue;
+    groups.push(
+      makeAttributeMergeGroup(
+        biography,
+        memberIds,
+        SUBSET_TITLE_MERGE_REASON,
+      ),
+    );
+  }
+  return groups;
+}
+
+/** AI merge proposals plus code subset-title merges. IDs are assigned here. */
+export function finalizeProposedAttributeMerges(
+  biography: Biography,
+  proposed: { member_ids?: string[]; reason?: string }[] | undefined,
+): AttributeMergeGroup[] {
+  const ai = sanitizeProposedAttributeMerges(biography, proposed);
+  return [...ai, ...proposeSubsetTitleAttributeMerges(biography, ai)];
+}
+
+export function applyPrecomputedAttributeMerges(
+  biography: Biography,
+  analysis: HighLevelAnalysis,
+  merges: AttributeMergeGroup[],
+): HighLevelAnalysis {
+  if (merges.length === 0) {
+    return { ...analysis, attribute_merges: analysis.attribute_merges ?? [] };
+  }
+
+  const knownIds = new Set(
+    getAttributes(biography)
+      .map((item) => item.id)
+      .filter((id): id is string => Boolean(id)),
+  );
+  const mergeIds = new Set(merges.map((group) => group.id));
+  const byId = new Map(
+    analysis.attribute_analysis.map((item) => [item.id, item]),
+  );
+
+  const nextMerges = merges.map((group) => {
+    const scored = byId.get(group.id);
+    const memberItems = group.member_ids
+      .map((id) => byId.get(id))
+      .filter((item): item is AttributeAnalysisItem => item != null);
+    const memberCategory = memberItems.find((item) => item.category)?.category;
+    const definedCategory =
+      analysis.attribute_categories.find((entry) => entry.label)?.label ||
+      analysis.attribute_categories[0]?.id;
+    return {
+      ...group,
+      category: scored?.category ?? group.category ?? memberCategory ?? definedCategory,
+      relevance_score:
+        scored?.relevance_score ??
+        (memberItems.length
+          ? Math.max(...memberItems.map((item) => item.relevance_score))
+          : group.relevance_score),
+      relevance: scored?.relevance ?? group.relevance,
+      relevance_reason: scored?.relevance_reason ?? group.relevance_reason,
+      impact: scored?.impact ?? group.impact,
+      impact_reason: scored?.impact_reason ?? group.impact_reason,
+      score_reason:
+        formatDualScoreReason(scored ?? group) ||
+        scored?.reason ||
+        group.score_reason,
+      reason: group.reason,
+      title:
+        group.title?.trim() ||
+        getMergedAttributeDisplayName(biography, group.member_ids),
+    };
+  });
+
+  let attribute_analysis = analysis.attribute_analysis.filter(
+    (item) => knownIds.has(item.id) && !mergeIds.has(item.id),
+  );
+
+  for (const group of nextMerges) {
+    for (const memberId of group.member_ids) {
+      const existing = attribute_analysis.find((item) => item.id === memberId);
+      const nextItem: AttributeAnalysisItem = {
+        id: memberId,
+        category: group.category ?? existing?.category ?? "Technical Skills",
+        categories:
+          group.categories ??
+          existing?.categories ?? [
+            group.category ?? existing?.category ?? "Technical Skills",
+          ],
+        relevance_score:
+          group.relevance_score ?? existing?.relevance_score ?? 0,
+        reason: MERGED_ATTRIBUTE_MEMBER_REASON,
+      };
+      if (existing) {
+        attribute_analysis = attribute_analysis.map((item) =>
+          item.id === memberId ? nextItem : item,
+        );
+      } else {
+        attribute_analysis.push(nextItem);
+      }
+    }
+  }
+
+  return {
+    ...analysis,
+    attribute_analysis,
+    attribute_merges: nextMerges,
+  };
+}
+
+/**
+ * Include an attribute category when it has at least one item with score > 0.
+ * Page-fit decides how many rows actually appear, and never leaves a lone row
+ * when a second category exists.
  */
 export function shouldIncludeAttributeCategory(
   analysis: HighLevelAnalysis,
   category: string,
 ): boolean {
-  const included = analysis.attribute_analysis.filter(
-    (item) => item.relevance_score > 0,
+  return analysis.attribute_analysis.some(
+    (item) => item.category === category && item.relevance_score > 0,
   );
-  const inCategory = included.filter((item) => item.category === category);
-  if (inCategory.length === 0) return false;
-
-  const maxInCategory = Math.max(
-    ...inCategory.map((item) => item.relevance_score),
-  );
-  const others = included.filter((item) => item.category !== category);
-  if (others.length === 0) return true;
-
-  if (others.some((item) => maxInCategory > item.relevance_score)) {
-    return true;
-  }
-
-  const globalMax = Math.max(...included.map((item) => item.relevance_score));
-  return maxInCategory >= globalMax;
 }
 
 export function addAttributeMergeGroup(
@@ -133,10 +412,11 @@ export function addAttributeMergeGroup(
   }
 
   const group: AttributeMergeGroup = {
-    id: uuidv4(),
+    id: attributeMergeIdForMembers(unique),
     category: category ?? members[0].category,
     member_ids: unique,
     relevance_score: Math.max(...members.map((item) => item.relevance_score)),
+    reason: MANUAL_MERGE_REASON,
   };
 
   return {
@@ -174,12 +454,25 @@ export function removeAttributeMergeGroup(
 export function updateAttributeMergeGroup(
   analysis: HighLevelAnalysis,
   groupId: string,
-  update: Partial<Pick<AttributeMergeGroup, "relevance_score" | "title">>,
+  update: Partial<
+    Pick<AttributeMergeGroup, "relevance_score" | "title" | "score_reason">
+  >,
 ): HighLevelAnalysis {
+  const merges = (analysis.attribute_merges ?? []).map((group) =>
+    group.id === groupId ? { ...group, ...update } : group,
+  );
+  const group = merges.find((entry) => entry.id === groupId);
+  if (!group || update.relevance_score == null) {
+    return { ...analysis, attribute_merges: merges };
+  }
+  const memberIds = new Set(group.member_ids);
   return {
     ...analysis,
-    attribute_merges: (analysis.attribute_merges ?? []).map((group) =>
-      group.id === groupId ? { ...group, ...update } : group,
+    attribute_merges: merges,
+    attribute_analysis: analysis.attribute_analysis.map((item) =>
+      memberIds.has(item.id)
+        ? { ...item, relevance_score: update.relevance_score as number }
+        : item,
     ),
   };
 }
@@ -212,20 +505,6 @@ export function defaultAttributeSectionTitle(
     return cat ? getCategoryLabel(analysis, cat) : "Attributes";
   }
   return getCategoryLabel(analysis, unit.item.category);
-}
-
-function normalizeAttributeName(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/[._/\-]+/g, " ")
-    .replace(/\b(js|ts)\b/g, (match) =>
-      match === "js" ? "javascript" : "typescript",
-    )
-    .replace(/\breact\.?js\b/g, "react")
-    .replace(/\bnode\.?js\b/g, "node")
-    .replace(/\bamazon web services\b/g, "aws")
-    .replace(/\s+/g, " ")
-    .trim();
 }
 
 const ATTRIBUTE_FAMILY_PATTERNS: { family: string; pattern: RegExp }[] = [
@@ -284,25 +563,6 @@ function attributeSimilarityKey(
   if (token) return `token|${item.category}|${token}`;
 
   return `exact|${item.category}|${name}`;
-}
-
-function tokenizeAttributeName(value: string): string[] {
-  return normalizeAttributeName(value)
-    .split(" ")
-    .filter((token) => token.length > 0);
-}
-
-/** True when one name's words are all present in the other (e.g. Mentorship ⊂ Technical Mentorship). */
-function namesNearDuplicate(a: string, b: string): boolean {
-  const left = tokenizeAttributeName(a);
-  const right = tokenizeAttributeName(b);
-  if (left.length === 0 || right.length === 0) return false;
-  if (left.join(" ") === right.join(" ")) return true;
-  const [shorter, longer] =
-    left.length <= right.length ? [left, right] : [right, left];
-  if (shorter.every((token) => token.length < 2)) return false;
-  const longerSet = new Set(longer);
-  return shorter.every((token) => longerSet.has(token));
 }
 
 const STANDALONE_SOFT_SKILLS = new Set([
@@ -418,6 +678,10 @@ function relocateStandaloneSoftSkills(
         ? {
             ...item,
             category: softLabel,
+            categories: [
+              softLabel,
+              ...(item.categories ?? []).filter((entry) => entry !== softLabel),
+            ],
             reason: item.reason.includes("Soft Skills")
               ? item.reason
               : `${item.reason} (Moved to Soft Skills.)`.trim(),
@@ -429,15 +693,18 @@ function relocateStandaloneSoftSkills(
 
 /**
  * Merge skills/tools whose names share the same words (token subset).
- * Keep the more general (shortest) name and the highest relevance in the group.
+ * Keep them as a combined attribute inside the category (do not drop).
  */
 function collapseContainedAttributeDuplicates(
   biography: Biography,
   analysis: HighLevelAnalysis,
 ): HighLevelAnalysis {
+  const mergedIds = getMemberIdsInAttributeMerges(analysis);
   const candidates = analysis.attribute_analysis.filter(
     (item) =>
-      item.relevance_score > 0 && isSkillOrToolAttribute(biography, item),
+      item.relevance_score > 0 &&
+      !mergedIds.has(item.id) &&
+      isSkillOrToolAttribute(biography, item),
   );
   if (candidates.length < 2) return analysis;
 
@@ -470,6 +737,7 @@ function collapseContainedAttributeDuplicates(
         b.category,
       );
       if (!namesNearDuplicate(nameA, nameB)) continue;
+      if (!isSafeAttributeMerge(biography, [a.id, b.id])) continue;
       union(a.id, b.id);
     }
   }
@@ -482,62 +750,33 @@ function collapseContainedAttributeDuplicates(
     groups.set(root, list);
   }
 
-  const dropIds = new Set<string>();
-  const keepScore = new Map<string, number>();
+  let next = analysis;
   for (const members of groups.values()) {
     if (members.length < 2) continue;
-    const sorted = [...members].sort((a, b) => {
-      const nameA = tokenizeAttributeName(
-        getAttributeDisplayName(
-          getAttributeItemById(biography, a.category, a.id),
-          a.category,
+    const ids = members.map((item) => item.id);
+    next = addAttributeMergeGroup(next, ids, members[0].category);
+    const group = (next.attribute_merges ?? []).find(
+      (entry) =>
+        entry.member_ids.length === ids.length &&
+        ids.every((id) => entry.member_ids.includes(id)),
+    );
+    if (group) {
+      next = {
+        ...next,
+        attribute_merges: (next.attribute_merges ?? []).map((entry) =>
+          entry.id === group.id
+            ? {
+                ...entry,
+                title: getMergedAttributeDisplayName(biography, ids),
+                reason: entry.reason || SUBSET_TITLE_MERGE_REASON,
+              }
+            : entry,
         ),
-      );
-      const nameB = tokenizeAttributeName(
-        getAttributeDisplayName(
-          getAttributeItemById(biography, b.category, b.id),
-          b.category,
-        ),
-      );
-      if (nameA.length !== nameB.length) return nameA.length - nameB.length;
-      const joinedA = nameA.join(" ");
-      const joinedB = nameB.join(" ");
-      if (joinedA.length !== joinedB.length) {
-        return joinedA.length - joinedB.length;
-      }
-      return b.relevance_score - a.relevance_score;
-    });
-    const keeper = sorted[0];
-    const maxScore = Math.max(...members.map((item) => item.relevance_score));
-    keepScore.set(keeper.id, maxScore);
-    for (const member of sorted.slice(1)) dropIds.add(member.id);
+      };
+    }
   }
 
-  if (dropIds.size === 0 && keepScore.size === 0) return analysis;
-
-  return {
-    ...analysis,
-    attribute_analysis: analysis.attribute_analysis.map((item) => {
-      if (dropIds.has(item.id)) {
-        return {
-          ...item,
-          relevance_score: 0,
-          reason: item.reason.includes("near-duplicate")
-            ? item.reason
-            : `${item.reason} (Merged into a more general near-duplicate skill.)`.trim(),
-        };
-      }
-      const nextScore = keepScore.get(item.id);
-      if (nextScore == null || nextScore === item.relevance_score) return item;
-      return {
-        ...item,
-        relevance_score: nextScore,
-        reason: item.reason.includes("highest score")
-          ? item.reason
-          : `${item.reason} (Took highest score among near-duplicate skills.)`.trim(),
-      };
-    }),
-  };
+  return next;
 }
 
 /** Drop standalone soft skills and collapse word-contained skill duplicates. */
