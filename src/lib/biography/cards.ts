@@ -101,6 +101,8 @@ export function experienceTypeOrder(biography: Biography): string[] {
     "volunteer",
     "extracurriculars",
     "events",
+    "competitions",
+    "networking",
     "research",
     "projects",
     "experience",

@@ -2,6 +2,7 @@ import Ajv, { ErrorObject, ValidateFunction } from "ajv";
 import addFormats from "ajv-formats";
 
 import biographySchema from "./schemas/biography.json";
+import masterBiographySchema from "./schemas/master-biography.json";
 import biographyMappingSchema from "./schemas/biography-mapping.json";
 import batchedCvTextSchema from "./schemas/batched-cv-text.json";
 import experienceTextSchema from "./schemas/experience-text.json";
@@ -22,6 +23,7 @@ addFormats(ajv);
 
 const validators = {
   biography: ajv.compile(biographySchema),
+  masterBiography: ajv.compile(masterBiographySchema),
   biographyMapping: ajv.compile(biographyMappingSchema),
   relevance: ajv.compile(relevanceSchema),
   resume: ajv.compile(resumeSchema),

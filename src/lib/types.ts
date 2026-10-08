@@ -8,6 +8,8 @@ export const KNOWN_EXPERIENCE_SOURCE_TYPES = [
   "volunteer",
   "extracurriculars",
   "events",
+  "competitions",
+  "networking",
   "research",
   "projects",
   "experience",
@@ -95,6 +97,12 @@ export interface BiographyExperience {
   end_date?: string | null;
   location: string;
   url?: string | null;
+  /** All link variants; master resume schema entries carry `urls` arrays. */
+  urls?: string[];
+  /** Background facts about the entry, not accomplishments. */
+  context?: string[];
+  /** Referee / supervisor contacts carried over from the master resume schema. */
+  contacts?: unknown[];
   summary?: string | null;
   highlights?: string[];
   skills?: string[];
@@ -493,6 +501,8 @@ export const SOURCE_TYPE_LABELS: Record<string, string> = {
   volunteer: "Volunteering",
   extracurriculars: "Extracurriculars",
   events: "Events",
+  competitions: "Competitions",
+  networking: "Networking",
   research: "Research",
   projects: "Projects",
   experience: "Experience",

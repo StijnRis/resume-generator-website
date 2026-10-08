@@ -17,6 +17,20 @@ function str(value: unknown, fallback = ""): string {
   return String(value);
 }
 
+function firstUrl(item: RawRecord): string | null {
+  if (Array.isArray(item.urls) && item.urls.length > 0) {
+    return str(item.urls[0]);
+  }
+  return (item.url as string | null | undefined) ?? null;
+}
+
+function firstLocation(item: RawRecord, fallback = ""): string {
+  if (Array.isArray(item.locations) && item.locations.length > 0) {
+    return str(item.locations[0], fallback);
+  }
+  return fallback;
+}
+
 function normalizeExperienceFields(
   item: RawRecord,
   defaults: { location?: string; start_date?: string; title?: string },
@@ -34,12 +48,15 @@ function normalizeExperienceFields(
       item.title,
       defaults.title ?? str(item.position ?? item.role ?? item.organization),
     ),
-    location: str(item.location, defaults.location ?? ""),
+    location: str(item.location, defaults.location ?? firstLocation(item)),
     start_date: str(item.start_date, defaults.start_date ?? ""),
     end_date: (item.end_date as string | null | undefined) ?? null,
     hours_per_week:
       typeof item.hours_per_week === "number" ? item.hours_per_week : null,
-    url: (item.url as string | null | undefined) ?? null,
+    url: firstUrl(item),
+    urls: Array.isArray(item.urls) ? item.urls.map(String) : undefined,
+    context: Array.isArray(item.context) ? item.context.map(String) : undefined,
+    contacts: Array.isArray(item.contacts) ? item.contacts : undefined,
     summary: (item.summary as string | null | undefined) ?? null,
     highlights: Array.isArray(item.highlights)
       ? item.highlights.map(String)
@@ -69,6 +86,42 @@ function experiencesFromKey(
   return asArray(raw[key]).map((item) => ({
     ...mapItem(item),
     type: key,
+  }));
+}
+
+function positionHighlights(position: RawRecord, extra: string[]): string[] {
+  const own = Array.isArray(position.highlights)
+    ? position.highlights.map(String)
+    : [];
+  return [...own, ...extra];
+}
+
+/**
+ * Master resume schema: a work entry may split its history into `positions`,
+ * each with its own title and dates. Flatten one experience per position,
+ * falling back to the entry-level dates when a position omits them.
+ */
+function workExperiencesFromEntry(entry: RawRecord): BiographyExperience[] {
+  const base = normalizeExperienceFields(entry, {
+    title: str(entry.position, str(entry.organization)),
+  });
+  const positions = asArray(entry.positions);
+  if (positions.length === 0) {
+    return [{ ...base, type: "work" }];
+  }
+  return positions.map((position, index) => ({
+    ...base,
+    id: base.id != null ? `${base.id}-${index + 1}` : undefined,
+    title: str(position.title, base.title),
+    position: str(position.position, str(position.title, base.position)),
+    start_date: str(position.start_date, base.start_date),
+    end_date: (position.end_date as string | null | undefined) ?? base.end_date ?? null,
+    summary: (position.summary as string | null | undefined) ?? base.summary ?? null,
+    highlights: positionHighlights(
+      position,
+      index === 0 ? (base.highlights ?? []) : [],
+    ),
+    type: "work",
   }));
 }
 
@@ -119,7 +172,7 @@ function attributesFromKey(
           reference: item.reference != null ? str(item.reference) : undefined,
           position: item.position != null ? str(item.position) : undefined,
           contact: item.contact != null ? str(item.contact) : undefined,
-          url: (item.url as string | null | undefined) ?? null,
+          url: firstUrl(item),
           summary: (item.summary as string | null | undefined) ?? null,
           highlights: Array.isArray(item.highlights)
             ? item.highlights.map(String)
@@ -134,6 +187,8 @@ const EXPERIENCE_SOURCE_KEYS = [
   "volunteer",
   "extracurriculars",
   "events",
+  "competitions",
+  "networking",
   "research",
   "projects",
   "experience",
@@ -152,6 +207,20 @@ const ATTRIBUTE_SOURCE_KEYS = [
 ] as const;
 
 export function isRecognizedBiographyShape(data: unknown): boolean {
+  return isLegacyBiographyShape(data) || isMasterResumeShape(data);
+}
+
+function hasBasicsName(obj: RawRecord): boolean {
+  const basics = obj.basics;
+  return Boolean(
+    basics &&
+      typeof basics === "object" &&
+      typeof (basics as RawRecord).name === "string",
+  );
+}
+
+/** Top-level `label`/`summary` plus `basics` (the app's own flat format). */
+export function isLegacyBiographyShape(data: unknown): boolean {
   if (!data || typeof data !== "object") return false;
   const obj = data as RawRecord;
   const basics = obj.basics as RawRecord | undefined;
@@ -161,6 +230,17 @@ export function isRecognizedBiographyShape(data: unknown): boolean {
       typeof basics.name === "string" &&
       typeof obj.label === "string" &&
       typeof obj.summary === "string",
+  );
+}
+
+/** The Master Resume Schema: label/summary live under `basics`, plus extra buckets. */
+export function isMasterResumeShape(data: unknown): boolean {
+  if (!data || typeof data !== "object") return false;
+  const obj = data as RawRecord;
+  if (!hasBasicsName(obj)) return false;
+  if (isLegacyBiographyShape(data)) return false;
+  return [...EXPERIENCE_SOURCE_KEYS, ...ATTRIBUTE_SOURCE_KEYS].some((key) =>
+    Array.isArray(obj[key]),
   );
 }
 
@@ -187,13 +267,14 @@ export function normalizeUploadedBiography(raw: unknown): Biography {
     }
   } else {
     for (const key of EXPERIENCE_SOURCE_KEYS) {
+      if (key === "work") {
+        for (const item of asArray(data.work)) {
+          experiences.push(...workExperiencesFromEntry(item));
+        }
+        continue;
+      }
       experiences.push(
         ...experiencesFromKey(data, key, (item) => {
-          if (key === "work") {
-            return normalizeExperienceFields(item, {
-              title: str(item.position, str(item.organization)),
-            });
-          }
           if (key === "education") {
             return normalizeExperienceFields(item, {
               title: str(
@@ -219,7 +300,7 @@ export function normalizeUploadedBiography(raw: unknown): Biography {
               { title: str(item.title, "Research") },
             );
           }
-          if (key === "events") {
+          if (key === "events" || key === "competitions" || key === "networking") {
             return normalizeExperienceFields(item, {
               title: str(item.title, str(item.type, "Event")),
             });
@@ -256,7 +337,7 @@ export function normalizeUploadedBiography(raw: unknown): Biography {
         reference: entry.reference != null ? str(entry.reference) : undefined,
         position: entry.position != null ? str(entry.position) : undefined,
         contact: entry.contact != null ? str(entry.contact) : undefined,
-        url: (entry.url as string | null | undefined) ?? null,
+        url: firstUrl(entry),
         summary: (entry.summary as string | null | undefined) ?? null,
         highlights: Array.isArray(entry.highlights)
           ? entry.highlights.map(String)
@@ -294,7 +375,7 @@ export function normalizeUploadedBiography(raw: unknown): Biography {
             name: str(item.name),
             date: str(item.date),
             issuer: str(item.issuer, "Unknown"),
-            url: (item.url as string | null | undefined) ?? null,
+            url: firstUrl(item),
             summary: (item.summary as string | null | undefined) ?? null,
           })),
         );
@@ -310,7 +391,7 @@ export function normalizeUploadedBiography(raw: unknown): Biography {
             highlights: Array.isArray(item.highlights)
               ? item.highlights.map(String)
               : [],
-            url: (item.url as string | null | undefined) ?? null,
+            url: firstUrl(item),
             summary: (item.summary as string | null | undefined) ?? null,
           })),
         );
@@ -322,6 +403,7 @@ export function normalizeUploadedBiography(raw: unknown): Biography {
             id: item.id != null ? str(item.id) : undefined,
             name: str(item.name, str(item.title, str(item.organization, "Sport"))),
             title: item.title != null ? str(item.title) : undefined,
+            url: firstUrl(item),
             summary: (item.summary as string | null | undefined) ?? null,
             highlights: Array.isArray(item.highlights)
               ? item.highlights.map(String)
@@ -347,11 +429,18 @@ export function normalizeUploadedBiography(raw: unknown): Biography {
         country_code: str(location.country_code, ""),
       },
       profiles: Array.isArray(basics.profiles)
-        ? (basics.profiles as Biography["basics"]["profiles"])
+        ? basics.profiles.map((profile) => {
+            const record = (profile ?? {}) as RawRecord;
+            return {
+              network: str(record.network),
+              username: str(record.username),
+              url: str(record.url),
+            };
+          })
         : [],
     },
-    label: str(data.label),
-    summary: str(data.summary),
+    label: str(data.label, str(basics.label)),
+    summary: str(data.summary, str(basics.summary)),
     experiences,
     attributes,
   };

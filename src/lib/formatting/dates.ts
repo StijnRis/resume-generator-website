@@ -356,6 +356,8 @@ export function parseDateForSort(dateStr: string | null | undefined): number {
   const normalized = normalizeDateString(dateStr);
   if (!normalized) return Date.now();
 
+  if (/^present$/i.test(normalized.trim())) return Date.now();
+
   const isoMatch = normalized.match(/^(\d{4})-(\d{2})(?:-(\d{2}))?$/);
   if (isoMatch) {
     const day = isoMatch[3] ?? "01";

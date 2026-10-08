@@ -1,4 +1,5 @@
 import {
+  isMasterResumeShape,
   isRecognizedBiographyShape,
   normalizeUploadedBiography,
 } from "@/lib/biography/normalize-upload";
@@ -36,11 +37,17 @@ function getExperienceDateWarnings(biography: Biography): ValidationErrorItem[] 
   return warnings;
 }
 
+function validateBiographyAgainstSchema(data: unknown) {
+  return isMasterResumeShape(data)
+    ? validateWithSchema<Biography>("masterBiography", data)
+    : validateWithSchema<Biography>("biography", data);
+}
+
 export function isValidBiography(data: unknown): boolean {
   if (isRecognizedBiographyShape(data)) {
     return true;
   }
-  return validateWithSchema<Biography>("biography", data).valid;
+  return validateBiographyAgainstSchema(data).valid;
 }
 
 export function prepareBiographyFromUpload(
@@ -50,7 +57,7 @@ export function prepareBiographyFromUpload(
     return null;
   }
 
-  const schemaValid = validateWithSchema<Biography>("biography", data).valid;
+  const schemaValid = validateBiographyAgainstSchema(data).valid;
   return {
     biography: normalizeUploadedBiography(data),
     schemaValid,
@@ -58,13 +65,13 @@ export function prepareBiographyFromUpload(
 }
 
 export function getBiographyValidationErrorItems(data: unknown) {
-  const result = validateWithSchema<Biography>("biography", data);
+  const result = validateBiographyAgainstSchema(data);
   const schemaErrors = result.valid ? [] : (result.errorItems ?? []);
   if (!isRecognizedBiographyShape(data)) return schemaErrors.length ? schemaErrors : null;
+  if (schemaErrors.length === 0) return null;
 
   const dateWarnings = getExperienceDateWarnings(normalizeUploadedBiography(data));
-  const combined = [...schemaErrors, ...dateWarnings];
-  return combined.length ? combined : null;
+  return [...schemaErrors, ...dateWarnings];
 }
 
 export function getBiographyValidationErrors(data: unknown): string | null {
