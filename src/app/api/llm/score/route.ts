@@ -43,8 +43,29 @@ async function requestScores(
     maxOutputTokens: 32768,
   };
 
-  const llmResponse = await callLlm(llmRequest);
-  const parsed = extractJsonFromResponse(llmResponse.content);
+  // Large payloads can yield truncated / malformed JSON; retry once.
+  let llmResponse = await callLlm(llmRequest);
+  let parsed: unknown;
+  try {
+    parsed = extractJsonFromResponse(llmResponse.content);
+  } catch {
+    llmResponse = await callLlm({ ...llmRequest, temperature: 0.2 });
+    try {
+      parsed = extractJsonFromResponse(llmResponse.content);
+    } catch {
+      const error = new Error(
+        `Model returned invalid JSON (finishReason: ${llmResponse.finishReason ?? "unknown"}, ${llmResponse.content.length} chars)`,
+      ) as Error & {
+        validationErrors: unknown;
+        raw: string;
+        debug: ReturnType<typeof llmDebugPayload>;
+      };
+      error.validationErrors = [];
+      error.raw = llmResponse.content;
+      error.debug = llmDebugPayload(llmRequest, llmResponse);
+      throw error;
+    }
+  }
   const validation = validateWithSchema<ScoreResponse>("scores", parsed);
 
   if (!validation.valid || !validation.data) {
@@ -62,6 +83,74 @@ async function requestScores(
   }
 
   return { scores: validation.data, llmRequest, llmResponse };
+}
+
+/** Max scored items (experience + bullets, or attributes) per LLM call. */
+const MAX_ITEMS_PER_BATCH = 60;
+
+function splitScorePayload(
+  payload: Record<string, unknown>,
+): Record<string, unknown>[] {
+  const experiences = Array.isArray(payload.experiences)
+    ? (payload.experiences as { bullets?: unknown[] }[])
+    : [];
+  const attributes = Array.isArray(payload.attributes)
+    ? payload.attributes
+    : [];
+  const batches: Record<string, unknown>[] = [];
+
+  let current: typeof experiences = [];
+  let size = 0;
+  for (const experience of experiences) {
+    const weight = 1 + (experience.bullets?.length ?? 0);
+    if (current.length > 0 && size + weight > MAX_ITEMS_PER_BATCH) {
+      batches.push({ ...payload, experiences: current, attributes: [] });
+      current = [];
+      size = 0;
+    }
+    current.push(experience);
+    size += weight;
+  }
+  if (current.length > 0) {
+    batches.push({ ...payload, experiences: current, attributes: [] });
+  }
+
+  for (let i = 0; i < attributes.length; i += MAX_ITEMS_PER_BATCH) {
+    batches.push({
+      ...payload,
+      experiences: [],
+      attributes: attributes.slice(i, i + MAX_ITEMS_PER_BATCH),
+    });
+  }
+  return batches;
+}
+
+async function requestScoresBatched(
+  payload: Record<string, unknown>,
+): Promise<{
+  first: Awaited<ReturnType<typeof requestScores>>;
+  scores: ScoreResponse;
+}> {
+  const batches = splitScorePayload(payload);
+  if (batches.length === 0) {
+    throw new Error("Nothing to score");
+  }
+  const results = await Promise.allSettled(batches.map(requestScores));
+  const fulfilled = results.filter(
+    (result): result is PromiseFulfilledResult<
+      Awaited<ReturnType<typeof requestScores>>
+    > => result.status === "fulfilled",
+  );
+  if (fulfilled.length === 0) {
+    // Surface the first failure (keeps 422 debug info when present).
+    throw (results[0] as PromiseRejectedResult).reason;
+  }
+  // Failed batches are picked up by the missing-ids retry in the caller.
+  let scores: ScoreResponse = { experiences: [], attributes: [] };
+  for (const result of fulfilled) {
+    scores = mergeScoreResponses(scores, result.value.scores);
+  }
+  return { first: fulfilled[0].value, scores };
 }
 
 export async function POST(request: Request) {
@@ -94,8 +183,19 @@ export async function POST(request: Request) {
       biography,
     );
 
-    const first = await requestScores(userPayload);
-    let scores = first.scores;
+    // Nothing to score: skip the LLM call (it returns empty output → 500).
+    const hasItems = (value: unknown) =>
+      Array.isArray(value) && value.length > 0;
+    if (!hasItems(userPayload.experiences) && !hasItems(userPayload.attributes)) {
+      return NextResponse.json({
+        scores: { experiences: [], attributes: [] } satisfies ScoreResponse,
+      });
+    }
+
+    // Score in batches: one call for everything exceeds the output token cap
+    // (≈400 items × 6 fields) and yields truncated, unparseable JSON.
+    const { first, scores: batched } = await requestScoresBatched(userPayload);
+    let scores = batched;
 
     const missing = missingScoreIds(analysis, scores);
     if (missing.experienceIds.length > 0 || missing.attributeIds.length > 0) {
@@ -104,18 +204,11 @@ export async function POST(request: Request) {
         missing.experienceIds,
         missing.attributeIds,
       );
-      const retryHasWork =
-        (Array.isArray(retryPayload.experiences) &&
-          retryPayload.experiences.length > 0) ||
-        (Array.isArray(retryPayload.attributes) &&
-          retryPayload.attributes.length > 0);
-      if (retryHasWork) {
-        try {
-          const retry = await requestScores(retryPayload);
-          scores = mergeScoreResponses(scores, retry.scores);
-        } catch {
-          // Keep the first valid scores if the follow-up call fails.
-        }
+      try {
+        const retry = await requestScoresBatched(retryPayload);
+        scores = mergeScoreResponses(scores, retry.scores);
+      } catch {
+        // Keep the first valid scores if the follow-up call fails.
       }
     }
 

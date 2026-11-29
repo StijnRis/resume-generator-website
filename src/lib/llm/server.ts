@@ -16,6 +16,8 @@ export interface LlmRequest {
 export interface LlmResponse {
   content: string;
   model: string;
+  /** Gemini finish reason, e.g. STOP or MAX_TOKENS (truncated output). */
+  finishReason?: string;
   usage?: {
     prompt_tokens: number;
     completion_tokens: number;
@@ -128,6 +130,7 @@ export async function callLlm(request: LlmRequest): Promise<LlmResponse> {
     return {
       content,
       model,
+      finishReason: response.candidates?.[0]?.finishReason,
       usage: usage
         ? {
             prompt_tokens: usage.promptTokenCount ?? 0,
@@ -143,7 +146,10 @@ export async function callLlm(request: LlmRequest): Promise<LlmResponse> {
 }
 
 export function extractJsonFromResponse(raw: string): unknown {
-  const trimmed = raw.trim();
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) {
+    throw new Error("Model returned an empty response");
+  }
   try {
     return JSON.parse(trimmed);
   } catch {
