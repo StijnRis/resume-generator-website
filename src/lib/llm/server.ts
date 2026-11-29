@@ -94,7 +94,25 @@ function getModel(): string {
   return process.env.GEMINI_MODEL ?? "gemini-3.1-flash-lite";
 }
 
+function isRateLimited(error: unknown): boolean {
+  const text = error instanceof Error ? error.message : String(error);
+  return /\b429\b|RESOURCE_EXHAUSTED|rate limit|quota/i.test(text);
+}
+
+/** callLlm with exponential backoff on free-tier 429 / quota errors. */
 export async function callLlm(request: LlmRequest): Promise<LlmResponse> {
+  const delays = [5000, 15000, 30000];
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await callLlmOnce(request);
+    } catch (error) {
+      if (attempt >= delays.length || !isRateLimited(error)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+    }
+  }
+}
+
+async function callLlmOnce(request: LlmRequest): Promise<LlmResponse> {
   const ai = getClient();
   const model = getModel();
 

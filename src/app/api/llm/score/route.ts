@@ -135,7 +135,17 @@ async function requestScoresBatched(
   if (batches.length === 0) {
     throw new Error("Nothing to score");
   }
-  const results = await Promise.allSettled(batches.map(requestScores));
+  // Sequential: free-tier Gemini keys have low requests-per-minute limits.
+  const results: PromiseSettledResult<
+    Awaited<ReturnType<typeof requestScores>>
+  >[] = [];
+  for (const batch of batches) {
+    try {
+      results.push({ status: "fulfilled", value: await requestScores(batch) });
+    } catch (reason) {
+      results.push({ status: "rejected", reason });
+    }
+  }
   const fulfilled = results.filter(
     (result): result is PromiseFulfilledResult<
       Awaited<ReturnType<typeof requestScores>>
