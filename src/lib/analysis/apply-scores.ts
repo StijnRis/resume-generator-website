@@ -25,9 +25,9 @@ import type {
 
 interface DualScored {
   relevance: number;
-  relevance_reason: string;
+  relevance_reason?: string;
   impact: number;
-  impact_reason: string;
+  impact_reason?: string;
   uniqueness?: number;
   uniqueness_reason?: string;
 }

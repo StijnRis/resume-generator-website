@@ -5,49 +5,87 @@
   "properties": {
     "experiences": {
       "type": "array",
-      "items": { "$ref": "#/definitions/ScoredExperience" }
+      "items": {
+        "$ref": "#/definitions/ScoredExperience"
+      },
+      "maxItems": 150
     },
     "attributes": {
       "type": "array",
-      "items": { "$ref": "#/definitions/ScoredAttribute" }
+      "items": {
+        "$ref": "#/definitions/ScoredAttribute"
+      },
+      "maxItems": 150
     }
   },
-  "required": ["experiences", "attributes"],
+  "required": [
+    "experiences",
+    "attributes"
+  ],
   "additionalProperties": false,
   "definitions": {
     "DualScore": {
       "type": "object",
       "properties": {
-        "relevance": { "type": "integer", "minimum": 0, "maximum": 10 },
-        "relevance_reason": { "type": "string" },
-        "impact": { "type": "integer", "minimum": 0, "maximum": 10 },
-        "impact_reason": { "type": "string" },
-        "uniqueness": { "type": "integer", "minimum": 0, "maximum": 10 },
-        "uniqueness_reason": { "type": "string" }
+        "relevance": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10
+        },
+        "impact": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10
+        },
+        "uniqueness": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10
+        }
       },
       "required": [
         "relevance",
-        "relevance_reason",
         "impact",
-        "impact_reason",
-        "uniqueness",
-        "uniqueness_reason"
+        "uniqueness"
       ],
       "additionalProperties": false
     },
     "ScoredExperience": {
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "relevance": { "type": "integer", "minimum": 0, "maximum": 10 },
-        "relevance_reason": { "type": "string" },
-        "impact": { "type": "integer", "minimum": 0, "maximum": 10 },
-        "impact_reason": { "type": "string" },
-        "uniqueness": { "type": "integer", "minimum": 0, "maximum": 10 },
-        "uniqueness_reason": { "type": "string" },
+        "id": {
+          "type": "string"
+        },
+        "relevance": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10
+        },
+        "relevance_reason": {
+          "type": "string"
+        },
+        "impact": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10
+        },
+        "impact_reason": {
+          "type": "string"
+        },
+        "uniqueness": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10
+        },
+        "uniqueness_reason": {
+          "type": "string"
+        },
         "bullets": {
           "type": "array",
-          "items": { "$ref": "#/definitions/DualScore" }
+          "items": {
+            "$ref": "#/definitions/DualScore"
+          },
+          "maxItems": 15
         }
       },
       "required": [
@@ -65,22 +103,30 @@
     "ScoredAttribute": {
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "relevance": { "type": "integer", "minimum": 0, "maximum": 10 },
-        "relevance_reason": { "type": "string" },
-        "impact": { "type": "integer", "minimum": 0, "maximum": 10 },
-        "impact_reason": { "type": "string" },
-        "uniqueness": { "type": "integer", "minimum": 0, "maximum": 10 },
-        "uniqueness_reason": { "type": "string" }
+        "id": {
+          "type": "string"
+        },
+        "relevance": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10
+        },
+        "impact": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10
+        },
+        "uniqueness": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10
+        }
       },
       "required": [
         "id",
         "relevance",
-        "relevance_reason",
         "impact",
-        "impact_reason",
-        "uniqueness",
-        "uniqueness_reason"
+        "uniqueness"
       ],
       "additionalProperties": false
     }

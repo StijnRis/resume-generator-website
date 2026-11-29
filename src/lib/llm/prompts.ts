@@ -55,7 +55,9 @@ Rate each experience, each bullet, and each attribute on three integers from 0 t
 - relevance: how well it matches this job (skills, domain, seniority). 0 = omit / no match; 10 = essential match.
 - impact: strength of the outcome or signal (scope, metrics, results). 0 = omit / no signal; 10 = exceptional.
 - uniqueness: would this set the candidate apart from ~90% of other applicants for this role, or is it a standard baseline expectation? 0 = almost every applicant would list this; 10 = rare, distinctive, hard to copy.
-- relevance_reason / impact_reason / uniqueness_reason: one short sentence each. Reference the job requirements. Do NOT fold recency or duration into these scores; those are applied in code from dates.
+- relevance_reason / impact_reason / uniqueness_reason: ONLY for experiences (not bullets, not attributes): one short sentence each. Reference the job requirements.
+- Do NOT fold recency or duration into any score; those are applied in code from dates.
+- Bullets and attributes get only the three integers (and the id for attributes). No reasons, no extra text.
 
 Return one experience object per input experience (same id, same bullet order). Return one attribute object per input attribute (same id). Rank bullets relative to each other inside the same experience so weaker bullets get lower scores.`;
 

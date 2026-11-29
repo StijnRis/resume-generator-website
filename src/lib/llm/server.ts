@@ -37,6 +37,8 @@ export interface LlmDebugInfo {
   systemPrompt: string;
   userPrompt: string;
   usage?: LlmResponse["usage"];
+  /** Gemini finish reason (e.g. MAX_TOKENS means the output was cut off). */
+  finishReason?: string;
   /** Raw model text. */
   content?: string;
   /** Parsed JSON from the model, when the reply is JSON. */
@@ -45,7 +47,7 @@ export interface LlmDebugInfo {
 
 export function llmDebugPayload(
   request: LlmRequest,
-  response?: Pick<LlmResponse, "model" | "usage" | "content">,
+  response?: Pick<LlmResponse, "model" | "usage" | "content" | "finishReason">,
 ): LlmDebugInfo {
   const systemPrompt =
     request.messages.find((message) => message.role === "system")?.content ??
@@ -75,6 +77,7 @@ export function llmDebugPayload(
     systemPrompt,
     userPrompt,
     usage: response?.usage,
+    finishReason: response?.finishReason,
     content: response?.content,
     output,
   };
@@ -90,8 +93,14 @@ function getClient(): GoogleGenAI {
   return new GoogleGenAI({ apiKey });
 }
 
-function getModel(): string {
-  return process.env.GEMINI_MODEL ?? "gemini-3.1-flash-lite";
+export function getModel(): string {
+  const model = process.env.GEMINI_MODEL?.trim();
+  if (!model) {
+    throw new Error(
+      "GEMINI_MODEL is not configured on the server. Set it in .env (see .env.example).",
+    );
+  }
+  return model;
 }
 
 function isRateLimited(error: unknown): boolean {

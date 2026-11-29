@@ -315,11 +315,12 @@ export interface GenerateAnalysisResponse {
 
 export interface ScoreBullet {
   relevance: number;
-  relevance_reason: string;
   impact: number;
-  impact_reason: string;
   uniqueness: number;
-  uniqueness_reason: string;
+  /** Not requested from the model (saves output tokens); kept optional. */
+  relevance_reason?: string;
+  impact_reason?: string;
+  uniqueness_reason?: string;
 }
 
 export interface ScoreExperience {
@@ -336,11 +337,12 @@ export interface ScoreExperience {
 export interface ScoreAttribute {
   id: string;
   relevance: number;
-  relevance_reason: string;
   impact: number;
-  impact_reason: string;
   uniqueness: number;
-  uniqueness_reason: string;
+  /** Not requested from the model (saves output tokens); kept optional. */
+  relevance_reason?: string;
+  impact_reason?: string;
+  uniqueness_reason?: string;
 }
 
 export interface ScoreResponse {

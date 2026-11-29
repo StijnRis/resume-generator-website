@@ -10,6 +10,7 @@ import {
 } from "react";
 import { v4 as uuidv4 } from "uuid";
 
+import { aiDebugFromHttpBody } from "@/lib/debug/ai-debug";
 import type { DebugLogEntry } from "@/lib/types";
 
 interface StartLogEntry {
@@ -214,7 +215,7 @@ export async function apiCall<T>(
         status: "error",
         response: ai.modelOutput,
         error: errorMessage,
-        event: `Request failed: ${errorMessage}`,
+        event: `Request failed: ${errorMessage}${ai.finishReason ? ` (finish reason: ${ai.finishReason})` : ""}`,
         ...ai.fields,
       });
 
@@ -224,7 +225,7 @@ export async function apiCall<T>(
     debug.updateLog(logId, {
       status: "success",
       response: ai.modelOutput,
-      event: "Request completed successfully",
+      event: `Request completed successfully${ai.finishReason ? ` (finish reason: ${ai.finishReason})` : ""}`,
       ...ai.fields,
     });
 
@@ -242,57 +243,5 @@ export async function apiCall<T>(
     }
 
     throw error;
-  }
-}
-
-/** Copy only the model round-trip out of an HTTP body. Never the app payload. */
-function aiDebugFromHttpBody(data: Record<string, unknown>): {
-  modelOutput: unknown | null;
-  fields: UpdateLogEntry;
-} {
-  const debug = data.debug;
-  if (!debug || typeof debug !== "object" || Array.isArray(debug)) {
-    return { modelOutput: parseRawModelText(data.raw), fields: {} };
-  }
-
-  const record = debug as Record<string, unknown>;
-  const fields: UpdateLogEntry = {
-    systemPrompt:
-      typeof record.systemPrompt === "string" ? record.systemPrompt : undefined,
-    userPrompt:
-      typeof record.userPrompt === "string" ? record.userPrompt : undefined,
-    model: typeof record.model === "string" ? record.model : undefined,
-    temperature:
-      typeof record.temperature === "number" ? record.temperature : undefined,
-    responseMimeType:
-      typeof record.responseMimeType === "string"
-        ? record.responseMimeType
-        : undefined,
-    responseJsonSchema:
-      record.responseJsonSchema !== undefined
-        ? record.responseJsonSchema
-        : undefined,
-    usage:
-      record.usage && typeof record.usage === "object"
-        ? (record.usage as DebugLogEntry["usage"])
-        : undefined,
-  };
-
-  const modelOutput =
-    record.output !== undefined
-      ? record.output
-      : typeof record.content === "string"
-        ? parseRawModelText(record.content)
-        : parseRawModelText(data.raw);
-
-  return { modelOutput, fields };
-}
-
-function parseRawModelText(value: unknown): unknown | null {
-  if (typeof value !== "string" || !value.trim()) return null;
-  try {
-    return JSON.parse(value) as unknown;
-  } catch {
-    return value;
   }
 }

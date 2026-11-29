@@ -5,6 +5,7 @@ import {
   mergeScoreResponses,
   missingScoreIds,
 } from "@/lib/analysis/apply-scores";
+import { splitScorePayload } from "@/lib/analysis/score-batches";
 import {
   buildScoreUserPayload,
   filterScoreUserPayload,
@@ -83,46 +84,6 @@ async function requestScores(
   }
 
   return { scores: validation.data, llmRequest, llmResponse };
-}
-
-/** Max scored items (experience + bullets, or attributes) per LLM call. */
-const MAX_ITEMS_PER_BATCH = 60;
-
-function splitScorePayload(
-  payload: Record<string, unknown>,
-): Record<string, unknown>[] {
-  const experiences = Array.isArray(payload.experiences)
-    ? (payload.experiences as { bullets?: unknown[] }[])
-    : [];
-  const attributes = Array.isArray(payload.attributes)
-    ? payload.attributes
-    : [];
-  const batches: Record<string, unknown>[] = [];
-
-  let current: typeof experiences = [];
-  let size = 0;
-  for (const experience of experiences) {
-    const weight = 1 + (experience.bullets?.length ?? 0);
-    if (current.length > 0 && size + weight > MAX_ITEMS_PER_BATCH) {
-      batches.push({ ...payload, experiences: current, attributes: [] });
-      current = [];
-      size = 0;
-    }
-    current.push(experience);
-    size += weight;
-  }
-  if (current.length > 0) {
-    batches.push({ ...payload, experiences: current, attributes: [] });
-  }
-
-  for (let i = 0; i < attributes.length; i += MAX_ITEMS_PER_BATCH) {
-    batches.push({
-      ...payload,
-      experiences: [],
-      attributes: attributes.slice(i, i + MAX_ITEMS_PER_BATCH),
-    });
-  }
-  return batches;
 }
 
 async function requestScoresBatched(

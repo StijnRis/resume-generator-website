@@ -1,5 +1,13 @@
 /** JSON schemas for Gemini structured output (responseJsonSchema). */
 
+/** Scores only (bullets, attributes): reasons are omitted to keep output small. */
+const scoreOnlyProperties = {
+  relevance: { type: "integer", minimum: 0, maximum: 10 },
+  impact: { type: "integer", minimum: 0, maximum: 10 },
+  uniqueness: { type: "integer", minimum: 0, maximum: 10 },
+} as const;
+
+/** Scores plus one-sentence reasons (experiences only). */
 const dualScoreProperties = {
   relevance: { type: "integer", minimum: 0, maximum: 10 },
   relevance_reason: { type: "string" },
@@ -58,11 +66,18 @@ export const relevanceResponseSchema = {
   additionalProperties: false,
 } as const;
 
+/** Max scored items per LLM call; fewer, larger calls suit free-tier rate limits. */
+export const SCORE_BATCH_SIZE = 150;
+export const SCORE_MAX_EXPERIENCES = SCORE_BATCH_SIZE;
+export const SCORE_MAX_ATTRIBUTES = SCORE_BATCH_SIZE;
+export const SCORE_MAX_BULLETS = 15;
+
 export const scoreResponseSchema = {
   type: "object",
   properties: {
     experiences: {
       type: "array",
+      maxItems: SCORE_MAX_EXPERIENCES,
       items: {
         type: "object",
         properties: {
@@ -70,17 +85,11 @@ export const scoreResponseSchema = {
           ...dualScoreProperties,
           bullets: {
             type: "array",
+            maxItems: SCORE_MAX_BULLETS,
             items: {
               type: "object",
-              properties: dualScoreProperties,
-              required: [
-                "relevance",
-                "relevance_reason",
-                "impact",
-                "impact_reason",
-                "uniqueness",
-                "uniqueness_reason",
-              ],
+              properties: scoreOnlyProperties,
+              required: ["relevance", "impact", "uniqueness"],
               additionalProperties: false,
             },
           },
@@ -100,21 +109,14 @@ export const scoreResponseSchema = {
     },
     attributes: {
       type: "array",
+      maxItems: SCORE_MAX_ATTRIBUTES,
       items: {
         type: "object",
         properties: {
           id: { type: "string" },
-          ...dualScoreProperties,
+          ...scoreOnlyProperties,
         },
-        required: [
-          "id",
-          "relevance",
-          "relevance_reason",
-          "impact",
-          "impact_reason",
-          "uniqueness",
-          "uniqueness_reason",
-        ],
+        required: ["id", "relevance", "impact", "uniqueness"],
         additionalProperties: false,
       },
     },
