@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { DebugProvider } from "@/lib/debug/context";
+import { BuildInfo } from "@/components/BuildInfo";
 import { DebugPanel } from "@/components/DebugPanel";
 import "./globals.css";
 
@@ -24,6 +25,7 @@ export default function RootLayout({
               <Link href="/" className="text-lg font-bold text-zinc-900">
                 Resume Generator
               </Link>
+              <BuildInfo />
             </div>
           </nav>
           <main>{children}</main>
