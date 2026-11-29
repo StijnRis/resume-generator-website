@@ -17,10 +17,8 @@ describe("scoreResponseSchema", () => {
     expect(Object.keys(attribute.properties)).not.toContain("impact_reason");
   });
 
-  it("caps array sizes", () => {
-    expect(experience.properties.bullets.maxItems).toBeGreaterThan(0);
-    expect(props.experiences.maxItems).toBeGreaterThan(0);
-    expect(props.attributes.maxItems).toBeGreaterThan(0);
+  it("has no maxItems: nested array limits make Gemini reject the schema (too many states)", () => {
+    expect(JSON.stringify(scoreResponseSchema)).not.toContain("maxItems");
   });
 });
 
@@ -40,5 +38,25 @@ describe("scores validation", () => {
       attributes: [{ id: "a1", ...scores }],
     });
     expect(result.valid).toBe(true);
+  });
+});
+
+describe("scores validation caps", () => {
+  it("rejects more bullets than the server-side cap", () => {
+    const bullets = Array.from({ length: 16 }, () => scores);
+    const result = validateWithSchema("scores", {
+      experiences: [
+        {
+          id: "e1",
+          ...scores,
+          relevance_reason: "a",
+          impact_reason: "b",
+          uniqueness_reason: "c",
+          bullets,
+        },
+      ],
+      attributes: [],
+    });
+    expect(result.valid).toBe(false);
   });
 });
